@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import pymupdf
 
-from ..extract import _BLOCK_TAGS, _Epub, _resolve
+from ..extract import _BLOCK_TAGS, _Epub, _page_label, _resolve
 from ..highlight import Term, find_spans, fold, text_spans
 
 # PyMuPDF isn't thread-safe, and the web server handles requests on several threads.
@@ -47,7 +47,7 @@ def pdf_page(path: Path, seq: int, terms: list[Term]) -> PdfPage:
         matches = []
         for boxes in _match_boxes(page, terms):
             matches.append([(r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h) for r in boxes])
-        return PdfPage(doc.page_count, page.get_label() or str(seq + 1), w, h, matches)
+        return PdfPage(doc.page_count, _page_label(page), w, h, matches)
 
 
 def render_pdf_page(path: Path, seq: int, terms: list[Term], *, dpi: int = 150) -> tuple[bytes, int]:

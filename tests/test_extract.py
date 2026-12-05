@@ -1,3 +1,8 @@
+import re
+import subprocess
+import sys
+
+import pymupdf
 import pytest
 
 from book_searchie.extract import ExtractError, extract_epub, extract_pdf, normalize_text
@@ -24,6 +29,36 @@ def test_pdf_pages_and_labels(tmp_path):
     assert [(s.seq, s.label) for s in result.sections] == [(0, "i"), (2, "1")]  # empty page skipped
     assert result.sections[1].text.startswith("Chapter one text. Chapter")
     assert not result.no_text
+
+
+def test_pdf_with_unreadable_page_labels_uses_page_positions(tmp_path):
+    # Two label rules for the same page make PyMuPDF's get_label() raise a TypeError.
+    path = make_pdf(tmp_path / "b.pdf", ["First page text. " * 5, "Second page text. " * 5])
+    doc = pymupdf.open(path)
+    doc.xref_set_key(doc.pdf_catalog(), "PageLabels", "<</Nums[0<</S/D>>0<</S/r>>]>>")
+    doc.saveIncr()
+    doc.close()
+
+    result = extract_pdf(path)
+    assert [(s.seq, s.label) for s in result.sections] == [(0, "1"), (1, "2")]
+
+
+def test_mupdf_repair_messages_are_not_printed(tmp_path):
+    path = make_pdf(tmp_path / "b.pdf", ["Some text on the page. " * 5])
+    # A dict key that isn't a name: MuPDF prints "syntax error: invalid key in dict" for it.
+    data = path.read_bytes()
+    path.write_bytes(re.sub(rb"/Type\s*/Page\b", b"/Type/Page/Junk<<12/Bar>>", data, count=1))
+    # In a fresh process: PyMuPDF keeps the sys.stdout it was imported with, which under
+    # pytest is pytest's own capture, so capsys/capfd wouldn't see its messages.
+    code = (
+        "import sys; from pathlib import Path\n"
+        "from book_searchie.extract import ExtractError, extract_pdf\n"
+        "try: extract_pdf(Path(sys.argv[1]))\n"
+        "except ExtractError: pass\n"
+    )
+    run = subprocess.run([sys.executable, "-c", code, str(path)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert "MuPDF" not in run.stdout + run.stderr
 
 
 def test_pdf_without_text_is_flagged(tmp_path):

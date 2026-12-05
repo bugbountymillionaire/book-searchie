@@ -14,6 +14,12 @@ from xml.etree import ElementTree as ET
 
 import pymupdf
 
+# MuPDF prints a line to stdout for every fault it finds and repairs in a PDF, which can be
+# hundreds of thousands of lines for one slightly malformed book. Books that really can't be
+# read raise an error and are listed by 'report', so keep the terminal quiet.
+pymupdf.TOOLS.mupdf_display_errors(False)
+pymupdf.TOOLS.mupdf_display_warnings(False)
+
 # Below this many characters per page on average, a PDF is treated as scanned (no text layer).
 MIN_CHARS_PER_PAGE = 20
 
@@ -98,10 +104,24 @@ def extract_pdf(path: Path) -> Extracted:
             text = normalize_text(page.get_text("text"))
             chars += len(text)
             if text:
-                label = page.get_label() or str(page.number + 1)
+                label = _page_label(page)
                 result.sections.append(Section(page.number, label, text))
         result.no_text = chars < MIN_CHARS_PER_PAGE * max(doc.page_count, 1)
     return result
+
+
+def _page_label(page: pymupdf.Page) -> str:
+    """The page number printed on the page ("xii", "37"), or its position if there isn't one.
+
+    Some PDFs have a page-label table that PyMuPDF can't read (2.1 and 2.2 raise a
+    TypeError while sorting it), so a bad table falls back to the position instead of
+    losing the whole book.
+    """
+    try:
+        label = page.get_label()
+    except Exception:
+        label = ""
+    return label or str(page.number + 1)
 
 
 def _check_pdf_drm(path: Path) -> None:

@@ -183,6 +183,22 @@ def _ocr_changed(config: Config, state: FileState) -> bool:
     return ocr_copy_path(config, state.content_hash).is_file() != state.ocr
 
 
+def _interrupted(e: BaseException) -> bool:
+    """True if the error was caused by Ctrl+C.
+
+    Pressing Ctrl+C while PyMuPDF is in its C code doesn't raise KeyboardInterrupt
+    directly: it surfaces as "SystemError: ... returned a result with an exception set",
+    with the KeyboardInterrupt as its cause.
+    """
+    seen = set()
+    while e is not None and id(e) not in seen:
+        if isinstance(e, KeyboardInterrupt):
+            return True
+        seen.add(id(e))
+        e = e.__cause__ or e.__context__
+    return False
+
+
 def _index_file(config: Config, db: Database, f: LibraryFile) -> None:
     try:
         extracted = extract(f.path, f.kind)
@@ -193,6 +209,8 @@ def _index_file(config: Config, db: Database, f: LibraryFile) -> None:
     except ExtractError as e:
         return db.store_file(f, None, status="error", message=str(e))
     except Exception as e:  # never let one bad book stop the whole run
+        if _interrupted(e):  # Ctrl+C while PyMuPDF was reading: stop, the book isn't damaged
+            raise KeyboardInterrupt from None
         return db.store_file(f, None, status="error", message=f"{type(e).__name__}: {e}")
 
     if not extracted.no_text:

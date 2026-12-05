@@ -93,6 +93,31 @@ def test_problem_files_are_reported(config, db, library):
     assert problems == {"Herbalism/Scanned.pdf": "no_text", "Herbalism/Broken.epub": "error"}
 
 
+def test_ctrl_c_inside_pymupdf_stops_without_marking_the_book_damaged(config, db, monkeypatch):
+    # Ctrl+C while PyMuPDF is in its C code arrives as a SystemError caused by KeyboardInterrupt.
+    def interrupted(path, kind):
+        try:
+            raise KeyboardInterrupt
+        except KeyboardInterrupt as e:
+            raise SystemError("<built-in function page_get_textpage> returned a result with an exception set") from e
+
+    monkeypatch.setattr("book_searchie.indexer.extract", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_index(config, db)
+    assert db.problem_files() == []  # nothing saved as damaged, so the next run reads it again
+    monkeypatch.undo()
+    assert run_index(config, db).added == 5
+
+
+def test_other_system_errors_still_mark_the_book_damaged(config, db, monkeypatch):
+    def broken(path, kind):
+        raise SystemError("something inside PyMuPDF went wrong")
+
+    monkeypatch.setattr("book_searchie.indexer.extract", broken)
+    run_index(config, db)
+    assert {r["status"] for r in db.problem_files()} == {"error"}
+
+
 def test_full_rebuild(config, db):
     run_index(config, db)
     report = run_index(config, db, full=True)
