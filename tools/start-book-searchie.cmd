@@ -9,14 +9,10 @@ if not exist ".venv\Scripts\book-searchie.exe" (
     goto failed
 )
 
-echo Checking your library for new, changed or deleted books...
-".venv\Scripts\book-searchie.exe" index -q
-if errorlevel 1 goto failed
-
+rem 'start' picks up new, changed and deleted books, then opens the search page.
+echo Book-Searchie opens in your browser; close this window to stop it.
 echo.
-echo Starting Book-Searchie. It opens in your browser; close this window to stop it.
-echo.
-".venv\Scripts\book-searchie.exe" serve
+".venv\Scripts\book-searchie.exe" start
 if errorlevel 1 goto failed
 exit /b 0
 

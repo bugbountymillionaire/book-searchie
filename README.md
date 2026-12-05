@@ -80,8 +80,12 @@ Book-Searchie isn't on PyPI yet, so install it from a copy of this repo (see [De
 book-searchie init            # creates book-searchie.toml and asks where your library is
 book-searchie index           # builds the search index (first run can take a while)
 book-searchie search '"black cohosh" AND root*'
-book-searchie serve           # opens http://localhost:8004 in your browser
+book-searchie start           # picks up new and changed books, then opens http://localhost:8004
 ```
+
+`start` is what you'll normally run: it does `index`, then `serve`. Run it from the folder with your `book-searchie.toml`, or point to that file with `--config`. If Book-Searchie is already running, `start` just opens it in your browser again. Press Ctrl+C, or close the terminal, to stop it.
+
+**On Linux, start it from your app menu:** run `book-searchie shortcut` in the folder with your `book-searchie.toml`. It adds *Book-Searchie* to your desktop's app menu (KDE, GNOME, Xfce and others). Clicking it opens a terminal window that runs `start` with that config. Close the window to stop Book-Searchie. If something goes wrong, the window stays open so you can read why. `book-searchie shortcut --remove` takes the entry away again.
 
 **On Windows, start it with a double-click:** make a desktop shortcut to `tools\start-book-searchie.cmd` in your copy of the repo (right-click it, *Send to › Desktop (create shortcut)*), and pick `tools\book-searchie.ico` as its icon (*Properties › Change Icon*). It picks up new, changed and deleted books, then opens Book-Searchie in your browser. Close its window to stop Book-Searchie. Clicking it while Book-Searchie is already running just opens it again.
 
@@ -90,7 +94,9 @@ book-searchie serve           # opens http://localhost:8004 in your browser
 | Command | What it does |
 |---|---|
 | `init [--root FOLDER]... [--force]` | Create `book-searchie.toml` in the current folder |
+| `start [-p PORT] [--no-browser]` | `index`, then `serve`: pick up new, changed and deleted books, then start the web interface |
 | `serve [-p PORT] [--no-browser]` | Start the web interface (default port 8004) |
+| `shortcut [--remove]` | Linux: add Book-Searchie to your app menu, using this config |
 | `index [--full] [-q]` | Add new and changed books, and drop deleted ones. `--full` re-reads everything |
 | `search QUERY [-t TOPIC] [-n LIMIT]` | Search from the terminal |
 | `topics` | List topics and how many books each has |

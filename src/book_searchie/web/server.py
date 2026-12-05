@@ -37,7 +37,7 @@ def serve(config: Config, *, port: int | None = None, open_browser: bool = True)
 
     port = port or config.port
     url = f"http://localhost:{port}/"
-    if not _port_free(config.host, port) and _already_running(f"http://{_url_host(config.host)}:{port}/"):
+    if is_running(config, port):
         # Started twice, e.g. a double-clicked shortcut: just show the one that's running.
         print(f"Book-Searchie is already running at {url}", flush=True)
         if open_browser:
@@ -52,6 +52,12 @@ def serve(config: Config, *, port: int | None = None, open_browser: bool = True)
         print(f"error: couldn't start on port {port}. Is another program using it? Try --port.", file=sys.stderr)
         return 2
     return 0
+
+
+def is_running(config: Config, port: int | None = None) -> bool:
+    """True if Book-Searchie is already running on this config's port (or the given one)."""
+    port = port or config.port
+    return not _port_free(config.host, port) and _already_running(f"http://{_url_host(config.host)}:{port}/")
 
 
 def _port_free(host: str, port: int) -> bool:

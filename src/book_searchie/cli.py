@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 import textwrap
+import traceback
 from pathlib import Path
 
 from . import __version__
@@ -15,6 +16,7 @@ from .indexer import run_index
 from .ocr import OcrUnavailable, ocr_candidates, run_ocr
 from .problems import PROBLEMS, detail, group_problems
 from .search import QueryError, search
+from .shortcut import ShortcutError
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,9 +30,29 @@ def main(argv: list[str] | None = None) -> int:
     if not hasattr(args, "func"):
         parser.print_help()
         return 1
+    if not getattr(args, "pause_on_error", False):
+        return _run(args)
+
+    # Started from the app menu: its terminal window closes as soon as we exit, so keep it
+    # open after an error until the message has been read.
+    try:
+        code = _run(args)
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    if code not in (0, 130):
+        print("\nBook-Searchie couldn't start. The message above says why.", file=sys.stderr)
+        try:
+            input("Press Enter to close this window.")
+        except (EOFError, KeyboardInterrupt):
+            pass
+    return code
+
+
+def _run(args) -> int:
     try:
         return args.func(args) or 0
-    except (ConfigError, IndexUnavailable, QueryError, OcrUnavailable) as e:
+    except (ConfigError, IndexUnavailable, QueryError, OcrUnavailable, ShortcutError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
@@ -61,6 +83,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("-p", "--port", type=int, help="port to listen on (default: from config, normally 8004)")
     p.add_argument("--no-browser", action="store_true", help="don't open a browser window")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser(
+        "start", help="pick up new, changed and deleted books, then start the web interface",
+        description="What you normally run: 'index' then 'serve'. If Book-Searchie is already "
+        "running, it just opens it in your browser again.",
+    )
+    p.add_argument("-p", "--port", type=int, help="port to listen on (default: from config, normally 8004)")
+    p.add_argument("--no-browser", action="store_true", help="don't open a browser window")
+    # Used by the app-menu entry, whose terminal window would otherwise close on an error.
+    p.add_argument("--pause-on-error", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_start)
+
+    p = sub.add_parser(
+        "shortcut", help="add Book-Searchie to your app menu (Linux)",
+        description="Add a Book-Searchie entry to your desktop's app menu (KDE, GNOME, Xfce and "
+        "others) that runs 'book-searchie start' with this config in a terminal window. "
+        "Close the window to stop Book-Searchie.",
+    )
+    p.add_argument("--remove", action="store_true", help="remove the app-menu entry")
+    p.set_defaults(func=cmd_shortcut)
 
     p = sub.add_parser("search", help="search the index from the command line")
     p.add_argument("query", nargs="+", help='search terms, e.g. "black cohosh" AND root*')
@@ -230,6 +272,36 @@ def cmd_serve(args) -> int:
     from .web.server import serve  # the web dependencies are only needed here
 
     return serve(load_config(args.config), port=args.port, open_browser=not args.no_browser)
+
+
+def cmd_start(args) -> int:
+    from .web.server import is_running, serve
+
+    config = load_config(args.config)
+    if not is_running(config, args.port):  # if it is, serve just opens it again
+        print("Checking your library for new, changed or deleted books...", flush=True)
+        cmd_index(argparse.Namespace(config=args.config, full=False, quiet=True))
+        print(flush=True)
+    return serve(config, port=args.port, open_browser=not args.no_browser)
+
+
+def cmd_shortcut(args) -> int:
+    from . import shortcut
+
+    if args.remove:
+        removed = shortcut.remove()
+        print("Removed the Book-Searchie app-menu entry." if removed else "There was no app-menu entry to remove.")
+        return 0
+    config = load_config(args.config)
+    if config.source is None:
+        print("error: no config file found. Run 'book-searchie init' in the folder you want to use first.",
+              file=sys.stderr)
+        return 2
+    entry = shortcut.install(config.source)
+    print(f"Added Book-Searchie to your app menu ({entry}).")
+    print(f"It runs 'book-searchie start' with {config.source}, in a terminal window: close the window to stop it.")
+    print("If it doesn't show up straight away, log out and back in.")
+    return 0
 
 
 def cmd_search(args) -> int:
