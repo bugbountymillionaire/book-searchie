@@ -242,7 +242,16 @@ def test_open_file_is_local_mode_only(client, config, db, opened):
     assert opened == []
 
 
-def test_problems_page(client, config, db, library):
+def ocr_installed(monkeypatch, installed: bool) -> None:
+    """Whether OCRmyPDF looks installed, whatever this machine has."""
+    def check():
+        if not installed:
+            raise ocr.OcrUnavailable("OCRmyPDF isn't installed.")
+    monkeypatch.setattr("book_searchie.web.app.check_available", check)
+
+
+def test_problems_page(client, config, db, library, monkeypatch):
+    ocr_installed(monkeypatch, True)
     make_pdf(library / "Herbalism" / "Scanned.pdf", ["", ""])
     run_index(config, db)
     res = client.get("/problems")
@@ -251,6 +260,16 @@ def test_problems_page(client, config, db, library):
     assert '<span class="badge">1</span>' in res.text
     # One small book: no "about 0 minutes" or "OCR all 1 book".
     assert "2 pages" in res.text and "under a minute" in res.text and ">OCR this book</button>" in res.text
+    assert "OCR isn't set up yet" not in res.text
+
+
+def test_problems_page_without_ocr_says_how_to_set_it_up(client, config, db, library, monkeypatch):
+    ocr_installed(monkeypatch, False)
+    make_pdf(library / "Herbalism" / "Scanned.pdf", ["", ""])
+    run_index(config, db)
+    page = client.get("/problems").text
+    assert "OCR isn't set up yet" in page and "pipx inject book-searchie ocrmypdf" in page
+    assert "Herbalism/Scanned.pdf" in page and "OCR this book" not in page
 
 
 def test_ocr_api_needs_header(client):

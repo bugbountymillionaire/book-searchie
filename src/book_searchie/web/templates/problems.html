@@ -12,7 +12,7 @@
 <section class="ocr-panel" id="ocr-panel" data-waiting="{{ ocr_waiting }}" {% if not ocr_waiting %}hidden{% endif %}>
   {% if ocr_help %}
     <h2>OCR isn't set up yet</h2>
-    <p>To make scanned books searchable from here, install the OCR extras, then restart <code>book-searchie serve</code>:</p>
+    <p>To make scanned books searchable from here, install the OCR extras, then restart Book-Searchie:</p>
     <pre>{{ ocr_help }}</pre>
   {% else %}
     <div id="ocr-start" class="ocr-start">

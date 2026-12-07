@@ -10,10 +10,11 @@ def test_render_and_load(tmp_path, monkeypatch):
         if key.startswith("BOOK_SEARCHIE_"):
             monkeypatch.delenv(key)
     path = tmp_path / "book-searchie.toml"
-    path.write_text(render_config(["books", r"C:\My Books"]), encoding="utf-8")
+    elsewhere = tmp_path.parent / "My Books"  # a full path on this system: C:\... on Windows, /... elsewhere
+    path.write_text(render_config(["books", str(elsewhere)]), encoding="utf-8")
     config = load_config(path)
     assert config.roots[0] == (tmp_path / "books").resolve()  # relative to the config file
-    assert config.roots[1].name == "My Books"
+    assert config.roots[1] == elsewhere.resolve()  # a full path is kept as it is
     assert config.index_path == (tmp_path / "book-searchie.db").resolve()
     assert config.mode == "local" and config.port == 8004
 
