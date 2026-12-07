@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from .. import ai, markdown
 from ..config import Config
 from ..db import Database
-from ..entries import BookLink, Entry, EntryHit, EntryInvalid, EntrySummary, Piece
+from ..entries import BookLink, Entry, EntryChanged, EntryHit, EntryInvalid, EntrySummary, Piece
 from ..search import QueryError
 from .notes_api import book_source, file_ids, open_notes_for
 
@@ -36,21 +36,23 @@ class EntryIn(BaseModel):
     topic: str = ""  # whose sub-headings it uses; "" for none
 
 
-class AddTextIn(BaseModel):
-    title: str  # the entry: made if there isn't one with this title or other name
-    # Lines starting with # in the body are sub-headings for the text after them. Text
-    # before any goes under `heading`, or if that's empty the first sub-heading on the list.
-    heading: str = ""
-    body: str
-    # from a book: its id in the index and its page (PDF) or spine position (EPUB)
-    file_id: int | None = None
-    seq: int | None = None
-    # A new entry's topic. Without it, a book's topic, or none.
-    topic: str | None = None
-
-
 class PageIn(BaseModel):
     text: str  # the whole page: "# Tea" lines for sub-headings, each followed by its text
+    # The page's text as it was loaded for editing; if the page has changed since, the save
+    # is refused (409) rather than overwriting the change.
+    based_on: str | None = None
+
+
+class PageByTitleIn(PageIn):
+    title: str  # the entry: made if there isn't one with this title or other name
+    topic: str | None = None  # a new entry's topic
+
+
+class LinkTextIn(BaseModel):
+    text: str
+    # the book's id in the index and its page (PDF) or spine position (EPUB)
+    file_id: int
+    seq: int
 
 
 class TitleIn(BaseModel):
@@ -149,6 +151,8 @@ def add_entries_routes(
             return action()
         except EntryInvalid as e:
             raise HTTPException(400, str(e)) from None
+        except EntryChanged as e:
+            raise HTTPException(409, str(e)) from None
 
     def entry_or_404(store, entry_id: int) -> Entry:
         entry = store.get_entry(entry_id) if store else None
@@ -239,23 +243,26 @@ def add_entries_routes(
             topic = store.topic_name(data.topic, library_topics(db))
             return entry_json(db, checked(lambda: store.create_entry(data.title, data.tags, topic)))
 
-    @app.post("/api/entries/add-text", status_code=201)
-    def add_text(data: AddTextIn, x_book_searchie: str | None = Header(default=None)):
-        """Add text to the end of an entry's page, making the entry if it's new. Each part
-        goes to the end of its sub-heading. Text from a book has its first word linked to
-        the page."""
+    @app.post("/api/entries/link-text")
+    def link_text(data: LinkTextIn, x_book_searchie: str | None = Header(default=None)):
+        """Text selected on a book page, with its first word linked to the page, ready to put
+        into an entry's page. Where it came from is taken from the index."""
         require_app_header(x_book_searchie)
         with open_db() as db:
-            source = None
-            if data.file_id is not None or data.seq is not None:
-                if data.file_id is None or data.seq is None:
-                    raise HTTPException(400, "Text from a book needs the book and page it came from.")
-                source = Piece(body="", **book_source(db, config, data.file_id, data.seq))
-            text = f"# {data.heading}\n{data.body}" if data.heading.strip() else data.body
-            with open_notes() as store:
-                added = checked(lambda: store.add_text(data.title, text, source, data.topic))
-        return {"entry_id": added.entry_id, "entry_title": added.entry_title, "new_entry": added.new_entry,
-                "headings": added.headings}
+            source = Piece(body="", **book_source(db, config, data.file_id, data.seq))
+        with open_notes() as store:
+            return {"text": checked(lambda: store.link_text(data.text, source))}
+
+    @app.put("/api/entries/page")
+    def save_page_by_title(data: PageByTitleIn, x_book_searchie: str | None = Header(default=None)):
+        """Save an entry's whole page by its title, making the entry (in `topic`) if it's new:
+        what the Save to KB panel does."""
+        require_app_header(x_book_searchie)
+        with open_db() as db, open_notes() as store:
+            topic = store.topic_name(data.topic, library_topics(db)) if data.topic else None
+            entry, new = checked(lambda: store.save_entry_page(data.title, data.text, topic=topic,
+                                                              based_on=data.based_on))
+            return {**entry_json(db, entry), "new_entry": new}
 
     @app.put("/api/entries/{entry_id}/text")
     def save_page(entry_id: int, data: PageIn, x_book_searchie: str | None = Header(default=None)):
@@ -263,7 +270,7 @@ def add_entries_routes(
         by its text."""
         require_app_header(x_book_searchie)
         with open_db() as db, open_notes(create=False) as store:
-            entry = checked(lambda: store.save_entry_text(entry_id, data.text)) if store else None
+            entry = checked(lambda: store.save_entry_text(entry_id, data.text, based_on=data.based_on)) if store else None
             if entry is None:
                 raise HTTPException(404, "That entry isn't in your KB. It may have been deleted or merged.")
             return entry_json(db, entry)

@@ -179,13 +179,16 @@
       }
     });
     box.addEventListener("input", () => fit(box));
+    KbBookCopy.onPaste(box, () => fit(box)); // text copied from a book links to its page
     form.querySelector("[data-act=cancel]").addEventListener("click", () => closeEditor());
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const button = form.querySelector("button[type=submit]");
       button.disabled = true;
       try {
-        await send("PUT", `/api/entries/${$("kb-entry").dataset.entryId}/text`, { text: box.value });
+        // What it was loaded as: if it's been changed since (in Save to KB, say), it isn't overwritten.
+        await send("PUT", `/api/entries/${$("kb-entry").dataset.entryId}/text`,
+                   { text: box.value, based_on: box.defaultValue });
         box.defaultValue = box.value; // saved: nothing to lose
         await refresh();
       } catch (err) {

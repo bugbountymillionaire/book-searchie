@@ -4,8 +4,8 @@ import pytest
 
 from book_searchie import notes as notes_mod
 from book_searchie.config import load_config
-from book_searchie.entries import (CONVERTED_HEADING, ENTRIES_SCHEMA, FIRST_TOPIC, EntryInvalid, Piece,
-                                   link_first_word, split_headings)
+from book_searchie.entries import (CONVERTED_HEADING, ENTRIES_SCHEMA, FIRST_TOPIC, EntryChanged, EntryInvalid,
+                                   Piece, link_first_word, split_headings)
 from book_searchie.notes import Note, NotesStore, Tag
 from book_searchie.search import QueryError
 
@@ -45,6 +45,12 @@ def page(store, title):
 
 def links(store):
     return store.conn.execute("SELECT COUNT(*) FROM book_links").fetchone()[0]
+
+
+def age_links(store):
+    """Make every book link older than the day an unused one is kept for."""
+    with store.conn:
+        store.conn.execute("UPDATE book_links SET created = '2026-01-01T00:00:00+00:00'")
 
 
 # --- adding text ---
@@ -94,6 +100,7 @@ def test_text_from_a_book_has_its_first_word_linked_to_the_page(store):
     ("_italic_ word", "_[italic](book:1)_ word"),
     ("[Already](https://example.org) linked here", "[Already](https://example.org) [linked](book:1) here"),
     ("— …", "— …"),  # no word: left as it is
+    ("# Tea\nA cup.", "# Tea\n[A](book:1) cup."),  # not a sub-heading's name
 ])
 def test_link_first_word(text, linked):
     assert link_first_word(text, "book:1") == linked
@@ -178,7 +185,11 @@ def test_deleting_a_link_from_the_text_forgets_it(store):
     store.save_entry_text(entry.id, f"# Tea\nA cup, no link.\n\nA [typed](book:999) one.\n\n[Kept](book:{link_id}).")
     assert links(store) == 1
     store.save_entry_text(entry.id, "# Tea\nA cup, no link.")
-    assert links(store) == 0 and store.find_entry("Nettle").links == {}
+    assert store.find_entry("Nettle").links == {}
+    assert links(store) == 1  # kept for a day, in case it's put back (or being written in the panel)
+    age_links(store)
+    store.save_entry_text(entry.id, "# Tea\nA cup, no link.")
+    assert links(store) == 0
     # The same page saved again gets a new link: an old id is never used for another book.
     add(store, "Nettle", "Tea", "Again.", from_book(seq=9))
     assert next(iter(store.find_entry("Nettle").links)) > link_id
@@ -186,6 +197,7 @@ def test_deleting_a_link_from_the_text_forgets_it(store):
 
 def test_saving_an_empty_page_clears_it(store):
     add(store, "Nettle", "Tea", "A cup.", from_book())
+    age_links(store)
     entry = store.save_entry_text(store.entry_id("Nettle"), "   ")
     assert (entry.sections, entry.text) == ([], "")
     assert store.entry_count() == 1 and links(store) == 0
@@ -212,6 +224,46 @@ def test_a_topic_with_no_sub_headings_needs_one_typed_on_the_page(tmp_path):
         assert s.headings_for("Survival") == ["Method"]
 
 
+def test_link_text_links_the_first_word_to_the_page(store):
+    linked = store.link_text("  Nettle tops in spring.  ", from_book())
+    (link_id,) = [r[0] for r in store.conn.execute("SELECT id FROM book_links")]
+    assert linked == f"[Nettle](book:{link_id}) tops in spring."
+    assert store.link_text("Another bit.", from_book()) == f"[Another](book:{link_id}) bit."  # the same page's link
+    # Not saved yet, so no text uses it; it's kept for a day all the same.
+    store.save_entry_text(store.create_entry("Dock").id, "# Description\nNothing linked.")
+    assert links(store) == 1
+    with pytest.raises(EntryInvalid, match="no text"):
+        store.link_text("  ", from_book())
+    with pytest.raises(EntryInvalid, match="book and page"):
+        store.link_text("x", Piece(body=""))
+
+
+def test_save_entry_page_by_title(store):
+    entry, new = store.save_entry_page("nettle", "# Tea\nA cup.", topic="herbalism")
+    assert (new, entry.title, entry.topic, entry.headings) == (True, "Nettle", "Herbalism", ["Tea"])
+    entry, new = store.save_entry_page("NETTLE", "Stings.\n# Tea\nA cup.", based_on=entry.text)
+    assert not new and [(s.heading, s.body) for s in entry.sections] == [("Description", "Stings."), ("Tea", "A cup.")]
+    # Bad text: nothing saved, and no new entry left behind.
+    with pytest.raises(EntryInvalid, match="at most 80"):
+        store.save_entry_page("Yarrow", "# " + "x" * 81 + "\ny")
+    assert store.entry_id("Yarrow") is None
+
+
+def test_a_page_changed_elsewhere_isnt_overwritten(store):
+    entry, _ = store.save_entry_page("Nettle", "# Tea\nA cup.")
+    loaded = entry.text
+    store.save_entry_text(entry.id, "# Tea\nTwo cups.")  # saved somewhere else, even in the same second
+    with pytest.raises(EntryChanged, match="changed somewhere else"):
+        store.save_entry_page("Nettle", "# Tea\nMine.", based_on=loaded)
+    with pytest.raises(EntryChanged):
+        store.save_entry_text(entry.id, "# Tea\nMine.", based_on=loaded)
+    assert page(store, "Nettle") == [("Tea", "Two cups.")]
+    # Tags and other names don't count: only the page.
+    store.set_entry_tags(entry.id, ["Hay fever"])
+    saved = store.save_entry_text(entry.id, "# Tea\r\nMine.", based_on="# Tea\r\nTwo cups.")
+    assert page(store, "Nettle") == [("Tea", "Mine.")] and saved.text == "# Tea\nMine."
+
+
 # --- deleting, renaming and merging ---
 
 
@@ -219,6 +271,7 @@ def test_delete_entry(store):
     add(store, "Nettle", "Tea", "a", from_book())
     store.set_entry_tags(store.entry_id("Nettle"), ["Hay fever"])
     entry_id = store.entry_id("Nettle")
+    age_links(store)
     assert store.delete_entry(entry_id)
     assert not store.delete_entry(entry_id)
     assert store.entry_count() == 0 and links(store) == 0

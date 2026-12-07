@@ -141,3 +141,61 @@ window.KbHeadingText = function (text, ghost, menuBox, getHeadings) {
 
   return { refresh: suggest, hide: hideAll };
 };
+
+// Text copied from a book (a PDF's "Text on this page", or an EPUB chapter) is remembered in
+// this browser with the page it came from, so pasting it into KB text links its first word
+// to that page, as s does. Anything else pastes as usual.
+//
+//   KbBookCopy.remember(text, fileId, seq)  the viewer calls this when text is copied
+//   KbBookCopy.onPaste(textarea, after)     links pasted book text; after() runs once it's in
+window.KbBookCopy = (function () {
+  const KEY = "bs-kb-copied";
+  const squash = (s) => s.replace(/\s+/g, " ").trim();
+  // A PDF's text has a line break at the end of every printed line: join them back up.
+  const joinLines = (s) => s.replace(/-\n(?=\p{Ll})/gu, "").replace(/\n(?!\n)/g, " ");
+
+  function read() {
+    try {
+      return JSON.parse(localStorage.getItem(KEY) || "null");
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function remember(text, fileId, seq) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ text: squash(text), fileId, seq }));
+    } catch (e) { /* storage blocked: pastes just aren't linked */ }
+  }
+
+  function onPaste(box, after) {
+    box.addEventListener("paste", async (e) => {
+      const pasted = e.clipboardData && e.clipboardData.getData("text/plain");
+      const copied = read();
+      if (!pasted || !copied || squash(pasted) !== copied.text) return; // an ordinary paste
+      e.preventDefault();
+      const start = box.selectionStart;
+      const end = box.selectionEnd;
+      let text = joinLines(pasted.replace(/\r\n?/g, "\n")).trim();
+      try {
+        const res = await fetch("/api/entries/link-text", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Book-Searchie": "1" },
+          body: JSON.stringify({ text, file_id: copied.fileId, seq: copied.seq }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) text = data.text; // otherwise (the book's gone, say) it goes in without the link
+      } catch (err) { /* Book-Searchie isn't running: the same */ }
+      box.focus();
+      box.setSelectionRange(start, end);
+      // insertText keeps the paste in the box's undo history (Ctrl+Z).
+      if (!document.execCommand("insertText", false, text)) {
+        box.setRangeText(text, start, end, "end");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (after) after();
+    });
+  }
+
+  return { remember, onPaste };
+})();

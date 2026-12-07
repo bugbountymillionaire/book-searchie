@@ -162,9 +162,13 @@ The KB (knowledge base) is where you gather what you learn, one **entry** per su
 entry is one page, with its text under **sub-headings** such as *Description*, *Harvesting* or *Cautions*. The text
 can come from three places:
 
-- **Books:** in the viewer, press *Save to KB* (or `s`), and *Add selected text* to bring in the words you've
-  selected. The text goes at the end of its sub-heading, with its first word linked to the page or chapter it came
-  from, so you can go back to it. The link follows the book if you move or rename it.
+- **Books:** in the viewer, press *Save to KB* (or `s`) and type the entry, *Nettle* say. Its whole page opens in
+  the panel, as on the entry's own page, so you can see what's there and add to it. Select text in the book and press
+  `s` (or *Add selected text*): it goes where your cursor is, as a paragraph of its own, with its first word linked to
+  the page or chapter it came from. Copying text in the book and pasting it (here, or in *Edit page*) links it the
+  same way. Move things about or edit anything, then *Save*. The links follow the book if you
+  move or rename it. If the entry was changed somewhere else while you had it open (on its KB page in another tab,
+  say), saving stops and offers to load it again, rather than overwriting the change.
 - **Your own words**, typed in the same panel, or written on the entry's page with *Edit page*.
 - **Other sources**, such as a course, a website or a conversation: write them in, with a link if you like
   (`[words](https://...)`).
@@ -183,7 +187,7 @@ topic's list in order (every entry in the topic shows them in that order), renam
 sub-headings with their text, as one page. *Edit page* (or `e`) opens the whole page as one text, with a `#` line for
 each sub-heading, so you can rewrite, rearrange and tidy it in one go; `Ctrl+Enter` saves. While you edit, a word
 linked to a book shows as `[Chicory](book:3)`: keep the brackets to keep the link, or delete them to drop it. In the
-viewer, *Save to KB* lists what you've already saved from the page you're on, with a link to it in its entry.
+viewer, *Save to KB* also lists what you've already saved from the page you're on, with a link to it in its entry.
 
 **Tags and other names:** give an entry tags (*Joint pain*, *Spring greens*) and other names (*Urtica dioica*).
 Searching for another name finds the entry. On *Tags and backup* you can rename or merge tags, give a tag other

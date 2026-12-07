@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from .markdown import plain_links
@@ -45,6 +45,9 @@ SECTION_MAX = 200_000  # all the text under one sub-heading
 SOURCE_MAX = 500
 ENTRY_TAG_MAX = 60
 _TITLE_WORDS = 8  # converted notes without a title are named after their first words
+# A book link no text uses is kept this long before it's deleted, so text being written in
+# the Save to KB panel (which makes its links first) keeps them until it's saved.
+UNUSED_LINK_GRACE = timedelta(days=1)
 
 # The schema as notes version 3 made it. Version 7 adds sections.body and the book links,
 # and drops pieces (see migrate_to_one_page).
@@ -176,8 +179,10 @@ def split_headings(text: str, *, keep_empty: bool = False) -> list[tuple[str | N
 
 def link_first_word(text: str, target: str) -> str:
     """The text with its first word made a link to target ("book:3" or a web address).
-    Words already in a link are skipped; text with no word in it is left as it is."""
+    Words already in a link, or in a "# Tea" sub-heading line, are skipped; text with no word
+    in it is left as it is."""
     taken = [m.span() for m in _ANY_LINK.finditer(text)]
+    taken += [m.span() for m in re.finditer(r"(?m)^[ \t]{0,3}#+[ \t]*\S.*$", text)]
     for m in _WORD.finditer(text):
         if any(start <= m.start() < end for start, end in taken):
             continue
@@ -197,6 +202,10 @@ def paragraphs_with_link(text: str, link_id: int) -> list[str]:
 
 class EntryInvalid(ValueError):
     """An entry or its text isn't right, with a message saying why."""
+
+
+class EntryChanged(Exception):
+    """An entry's page was changed (somewhere else) since it was loaded for editing."""
 
 
 @dataclass
@@ -602,7 +611,26 @@ class EntriesMixin:
             [(section_id, link_id) for link_id in sorted(book_link_ids(body))])
 
     def _drop_unused_links(self) -> None:
-        self.conn.execute("DELETE FROM book_links WHERE id NOT IN (SELECT link_id FROM section_links)")
+        """Delete book links no text uses, once they're a day old (UNUSED_LINK_GRACE)."""
+        before = (datetime.now(timezone.utc) - UNUSED_LINK_GRACE).isoformat(timespec="seconds")
+        self.conn.execute("DELETE FROM book_links WHERE id NOT IN (SELECT link_id FROM section_links)"
+                          " AND created < ?", (before,))
+
+    def link_text(self, text: str, source: Piece) -> str:
+        """Text from a book page with its first word linked to the page, for writing into an
+        entry's page. The link is made now (or the page's existing one used), and kept for a
+        day even if the text isn't saved."""
+        source = validate_piece(replace(source, body="-"))
+        if source.source_type != "book":
+            raise EntryInvalid("Linking text needs the book and page it came from.")
+        text = (text or "").strip()
+        if not text:
+            raise EntryInvalid("There's no text to add.")
+        if len(text) > PIECE_MAX:
+            raise EntryInvalid(f"A piece of text can be at most {PIECE_MAX:,} characters.")
+        with self.conn:
+            link_id = self._book_link(source)
+        return link_first_word(text, f"book:{link_id}")
 
     def _book_link(self, source: Piece, *, missing: bool = False, created: str | None = None) -> int:
         """The book link for a page: the one there is for it, brought up to date, or a new one."""
@@ -678,43 +706,76 @@ class EntriesMixin:
             entry_title = self.conn.execute("SELECT title FROM entries WHERE id = ?", (entry_id,)).fetchone()[0]
         return Added(entry_id, entry_title, new, headings)
 
-    def save_entry_text(self, entry_id: int, text: str) -> Entry | None:
+    def save_entry_text(self, entry_id: int, text: str, *, based_on: str | None = None) -> Entry | None:
         """Replace an entry's whole page with this text: "# Tea" lines for its sub-headings,
         each followed by its text. Text before the first # line goes under the first
         sub-heading on the entry's topic list, or failing that the first one typed. A
         sub-heading typed twice has the text from both. A sub-heading with nothing under it
-        is kept, ready to fill in. Returns None if there's no such entry."""
+        is kept, ready to fill in. Returns None if there's no such entry.
+
+        based_on is the page's text (Entry.text) as it was loaded for editing: if the page
+        has been changed since, EntryChanged is raised and nothing is saved."""
+        with self.conn:
+            if self.conn.execute("SELECT 1 FROM entries WHERE id = ?", (entry_id,)).fetchone() is None:
+                return None
+            self._check_unchanged(entry_id, based_on)
+            self._save_text(entry_id, text)
+        return self.get_entry(entry_id)
+
+    def save_entry_page(self, title: str, text: str, *, topic: str | None = None,
+                        based_on: str | None = None) -> tuple[Entry, bool]:
+        """Save an entry's whole page by its title (or other name), making the entry first, in
+        the given topic, if there isn't one. All or nothing: a new entry isn't left behind if
+        the text can't be saved. based_on is as for save_entry_text. Returns (the entry,
+        whether it's new)."""
+        title = clean_title(title)
+        with self.conn:
+            entry_id = self.entry_id(title)
+            new = entry_id is None
+            if new:
+                entry_id = self._insert_entry(title, self.topic_name(topic))
+            else:
+                self._check_unchanged(entry_id, based_on)
+            self._save_text(entry_id, text)
+        return self.get_entry(entry_id), new
+
+    def _check_unchanged(self, entry_id: int, based_on: str | None) -> None:
+        """Raise EntryChanged if the entry's page isn't the text it was loaded as."""
+        if based_on is None:
+            return
+        if self.get_entry(entry_id).text != based_on.replace("\r\n", "\n"):
+            raise EntryChanged("This entry was changed somewhere else since you opened it. "
+                               "Copy your changes, then open it again to see the latest.")
+
+    def _save_text(self, entry_id: int, text: str) -> None:
+        """Replace an entry's page (see save_entry_text), in the caller's transaction."""
         parts = split_headings(text, keep_empty=True)
         for heading, _ in parts:
             if heading is not None:
                 clean_heading(heading)
-        with self.conn:
-            if self.conn.execute("SELECT 1 FROM entries WHERE id = ?", (entry_id,)).fetchone() is None:
-                return None
-            default = None
-            if any(heading is None for heading, _ in parts):
-                topic = self._entry_topic(entry_id)
-                default = self.default_heading(topic) or next((h for h, _ in parts if h is not None), None)
-                if default is None:
-                    raise self._no_headings(topic)
-            names = {h: self._heading_for(entry_id, h) for h in {h or default for h, _ in parts}}
-            texts: dict[str, list[str]] = {}
-            spelling: dict[str, str] = {}
-            for heading, body in parts:
-                name = names[heading or default]
-                spelling.setdefault(name.casefold(), name)
-                texts.setdefault(name.casefold(), [])
-                if body:
-                    texts[name.casefold()].append(body)
-            old = [r[0] for r in self.conn.execute("SELECT id FROM sections WHERE entry_id = ?", (entry_id,))]
-            self.conn.executemany("DELETE FROM sections_fts WHERE rowid = ?", [(s,) for s in old])
-            self.conn.execute("DELETE FROM sections WHERE entry_id = ?", (entry_id,))
-            for key, bodies in texts.items():
-                self._write_section(entry_id, spelling[key], "\n\n".join(bodies))
-            self._drop_unused_links()
-            self._touch(entry_id)
-            self._reindex_entry(entry_id)
-        return self.get_entry(entry_id)
+        default = None
+        if any(heading is None for heading, _ in parts):
+            topic = self._entry_topic(entry_id)
+            default = self.default_heading(topic) or next((h for h, _ in parts if h is not None), None)
+            if default is None:
+                raise self._no_headings(topic)
+        names = {h: self._heading_for(entry_id, h) for h in {h or default for h, _ in parts}}
+        texts: dict[str, list[str]] = {}
+        spelling: dict[str, str] = {}
+        for heading, body in parts:
+            name = names[heading or default]
+            spelling.setdefault(name.casefold(), name)
+            texts.setdefault(name.casefold(), [])
+            if body:
+                texts[name.casefold()].append(body)
+        old = [r[0] for r in self.conn.execute("SELECT id FROM sections WHERE entry_id = ?", (entry_id,))]
+        self.conn.executemany("DELETE FROM sections_fts WHERE rowid = ?", [(s,) for s in old])
+        self.conn.execute("DELETE FROM sections WHERE entry_id = ?", (entry_id,))
+        for key, bodies in texts.items():
+            self._write_section(entry_id, spelling[key], "\n\n".join(bodies))
+        self._drop_unused_links()
+        self._touch(entry_id)
+        self._reindex_entry(entry_id)
 
     def delete_entry(self, entry_id: int) -> bool:
         """Delete an entry with all its text."""
