@@ -483,24 +483,23 @@ a.note-tag:hover { text-decoration: none; outline: 1px solid var(--accent); }
 .kb-name a { color: var(--text); }
 .kb-x { border: 0; background: none; padding: 0 5px; color: var(--dim); font-size: 1rem; line-height: 1; }
 .kb-x:hover { color: var(--fail); }
-.kb-section { margin: 14px 0 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.kb-section > summary { display: flex; align-items: baseline; gap: 10px; padding: 10px 16px; cursor: pointer; list-style: none; }
-.kb-section > summary::-webkit-details-marker { display: none; }
-.kb-section > summary::before { content: "▸"; color: var(--dim); font-size: 0.8rem; transition: transform 0.12s; }
-.kb-section[open] > summary::before { transform: rotate(90deg); }
-.kb-section > summary h2 { margin: 0; font-size: 1.15rem; }
-.kb-pieces { padding: 0 16px; }
-.kb-piece { padding: 8px 0 6px; border-top: 1px solid var(--line); scroll-margin-top: 80px; }
-.kb-piece-body { font: 1.02rem/1.55 var(--serif); overflow-wrap: anywhere; }
-.kb-piece-body > :first-child { margin-top: 0; }
-.kb-piece-body > :last-child { margin-bottom: 0; }
-.kb-piece-actions { display: flex; flex-wrap: wrap; gap: 0 4px; margin-top: 2px; opacity: 0.55; }
-.kb-piece:hover .kb-piece-actions, .kb-piece-actions:focus-within { opacity: 1; }
-.kb-piece-actions .link-button { font-size: 0.82rem; padding: 0 4px; }
-.kb-piece.editing > .kb-piece-body, .kb-piece.editing > .kb-piece-actions { display: none; }
-.kb-add-here { margin: 4px 12px 10px; }
-.kb-add-new { margin: 18px 0 0; }
+/* An entry's page: its sub-headings as headings, each with its text. */
+.kb-page { margin-top: 10px; max-width: 46rem; }
+.kb-page[hidden] { display: none; }
+.kb-section { margin: 22px 0 0; }
+.kb-section > h2 { margin: 0 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 1.2rem; }
+.kb-section-text { font: 1.04rem/1.6 var(--serif); overflow-wrap: anywhere; }
+.kb-section-text > :first-child { margin-top: 0; }
+.kb-section-text > :last-child { margin-bottom: 0; }
+/* The first word of text saved from a book links to its page. */
+a.book-link { color: inherit; text-decoration: underline 2px; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+a.book-link:hover, a.book-link:focus-visible { color: var(--accent); }
+.book-link.missing { text-decoration: underline dotted 1px; text-decoration-color: var(--dim); text-underline-offset: 3px; cursor: help; }
 .kb-section, .kb-entry-head { scroll-margin-top: 80px; }
+.kb-page-editor { margin-top: 14px; max-width: 46rem; }
+.kb-page-editor textarea { min-height: 240px; overflow-y: hidden; }
+.kb-page-editor .kb-text-help { margin: 6px 0 0; }
+.kb-page-editor .kb-text-help code { font-size: 0.85em; }
 .kb-editor { margin: 8px 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
 .kb-editor textarea, .kb-editor input {
   width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius);
@@ -509,8 +508,6 @@ a.note-tag:hover { text-decoration: none; outline: 1px solid var(--accent); }
 .kb-editor input { font-family: var(--sans); font-size: 0.9rem; margin-top: 4px; }
 .kb-editor textarea { resize: vertical; }
 .kb-editor textarea:focus, .kb-editor input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-.kb-editor-source { margin-top: 8px; font-size: 0.9rem; }
-.kb-editor-source summary { cursor: pointer; }
 .kb-empty { padding-top: 2vh; color: var(--dim); max-width: 38rem; }
 .kb-empty h1 { color: var(--text); }
 
@@ -529,7 +526,6 @@ a.note-tag:hover { text-decoration: none; outline: 1px solid var(--accent); }
   .kb-side { position: static; max-height: none; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 0 12px; }
   .kb-side-toggle { display: block; padding: 8px 0; cursor: pointer; font-weight: 600; }
   .kb-side[open] { padding-bottom: 10px; }
-  .kb-piece-actions { opacity: 1; }
 }
 
 /* Search results: KB entries, and books researched for the search */

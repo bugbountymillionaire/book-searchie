@@ -90,11 +90,21 @@ def test_entry_page(client, notes, db):
     assert "<title>Nettle · KB" in page and "<h1>Nettle</h1>" in page
     assert 'data-alias="Urtica dioica"' in page
     assert 'href="/kb?tag=Rose+%2F+hip+%26+haw"' in page
-    # Sub-headings in the list's order, the first open; text formatted and escaped; links to the book.
+    # One page: sub-headings in the list's order, as headings; text formatted and escaped; the
+    # first word of each bit of book text links to its page.
     assert page.index('id="h-description"') < page.index('id="h-tea"')
-    assert '<details class="kb-section" id="h-description" data-heading="Description" open>' in page
-    assert "<p>Pour on <strong>boiling</strong> water.</p>" in page and "&lt;leaves&gt;" in page
-    assert f'href="/view/{culpeper}/1"' in page
+    assert '<section class="kb-section" id="h-description" data-heading="Description">\n      <h2>Description</h2>' in page
+    assert "<details" not in page.split('id="kb-page"')[1].split("</article>")[0]
+    assert (f'<p><a class="book-link" href="/view/{culpeper}/1" title="Culpeper, p. 2">Stinging</a> hairs on the '
+            "&lt;leaves&gt;.</p>") in page
+    assert f'<a class="book-link" href="/view/{culpeper}/1" title="Culpeper, p. 2">Pour</a> on <strong>boiling</strong> water.' in page
+    # Edit page edits it all as one text, with the sub-headings as # lines.
+    assert 'data-act="edit-page"' in page
+    editor = page.split('<template id="kb-page-editor">')[1].split("</template>")[0]
+    link_id = next(iter(notes.find_entry("Nettle").links))
+    assert (f"# Description\n[Stinging](book:{link_id}) hairs on the &lt;leaves&gt;.\n\n"
+            f"# Tea\n[Pour](book:{link_id}) on **boiling** water.</textarea>") in editor
+    assert "kb-piece" not in page and "Move to" not in page
     assert client.get("/kb/entry/999").status_code == 404
     # Its topic, linking to the topic's sub-headings, with Change; Birch has none.
     assert 'data-topic="Herbalism"' in page and 'href="/kb/headings?topic=Herbalism"' in page

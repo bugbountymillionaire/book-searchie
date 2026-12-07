@@ -4,7 +4,6 @@ the list of sub-headings, and the older pages for notes."""
 from __future__ import annotations
 
 import io
-import re
 import zipfile
 from collections.abc import Callable
 from datetime import date
@@ -22,7 +21,7 @@ from ..entries import Entry
 from ..notes import Note
 from ..notes_backup import BOOK_TEXT, export_json_text, export_markdown_per_entry
 from ..search import QueryError
-from .entries_api import _CLOSE, _OPEN, library_topics, snippet_html
+from .entries_api import _CLOSE, _OPEN, entry_sections, heading_id, library_topics, snippet_html
 from .notes_api import file_ids, open_notes_for
 
 NOTES_PER_PAGE = 20
@@ -56,25 +55,11 @@ def note_view(note: Note, ids: dict[str, int]) -> dict:
     }
 
 
-def heading_id(heading: str) -> str:
-    """The id of a sub-heading on an entry's page, for links like #h-infused-oil."""
-    return "h-" + (re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-") or "x")
-
-
 def entry_view(db: Database, entry: Entry) -> dict:
-    """An entry, ready for the entry template."""
-    ids = file_ids(db, [p for s in entry.sections for p in s.pieces])
-    sections = []
-    for s in entry.sections:
-        pieces = []
-        for p in s.pieces:
-            file_id = ids.get(p.path) if p.source_type == "book" and not p.source_missing else None
-            pieces.append({
-                "id": p.id, "body": p.body, "html": Markup(markdown.render(p.body)),
-                "book_url": f"/view/{file_id}/{p.seq}" if file_id is not None else None,
-            })
-        sections.append({"heading": s.heading, "id": heading_id(s.heading), "pieces": pieces})
-    return {"entry": entry, "sections": sections}
+    """An entry, ready for the entry template: its page as HTML, and as text for editing."""
+    sections = [{**s, "id": heading_id(s["heading"]), "html": Markup(s["html"])} for s in entry_sections(db, entry)]
+    return {"entry": entry, "sections": sections, "text": entry.text,
+            "has_text": any(s["body"].strip() for s in sections)}
 
 
 def topic_names(db: Database, store) -> list[str]:

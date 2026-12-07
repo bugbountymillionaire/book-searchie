@@ -1,4 +1,4 @@
-"""The KB entries API (KB v3 step 3)."""
+"""The KB entries API: entries as one page each, and saving text to them."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,75 +21,110 @@ def file_id(db, title):
 
 
 def add(client, **kw):
-    """Save text; returns its first piece, with new_entry."""
-    res = client.post("/api/pieces", json=kw, headers=H)
+    """Save text the way Save to KB does; returns what the API said."""
+    res = client.post("/api/entries/add-text", json=kw, headers=H)
     assert res.status_code == 201, res.text
-    data = res.json()
-    return {**data["pieces"][0], "new_entry": data["new_entry"]}
+    return res.json()
+
+
+def get_entry(client, title):
+    entry_id = client.get(f"/api/entries/lookup?title={title}").json()["entry"]["id"]
+    return client.get(f"/api/entries/{entry_id}").json()
 
 
 def test_saving_from_a_book_makes_then_adds_to_the_entry(client, db, config, kb):
     fid = file_id(db, "Culpeper")
     first = add(client, title="Nettle", heading="tea", body="The root of black cohosh is **bitter**.",
                 file_id=fid, seq=1)
-    assert first["new_entry"] and (first["entry_title"], first["heading"]) == ("Nettle", "Tea")
-    assert first["body_html"] == "<p>The root of black cohosh is <strong>bitter</strong>.</p>"
-    assert first["source"] == {"type": "book", "book_title": "Culpeper", "label": "2", "seq": 1, "file_id": fid,
-                               "missing": False, "chapter": False, "view_url": f"/view/{fid}/1"}
-    with NotesStore.open(config.notes_path) as store:
-        piece = store.get_piece(first["id"])
-        assert (piece.path, piece.topic) == (db.get_file(fid)["path"], "Herbalism")
+    assert (first["new_entry"], first["entry_title"], first["headings"]) == (True, "Nettle", ["Tea"])
 
     second = add(client, title="nettle", body="My own words.")
     assert not second["new_entry"] and second["entry_id"] == first["entry_id"]
-    assert second["heading"] == "Description"  # the first on the entry's topic list
-    assert second["source"] == {"type": "own"}
+    assert second["headings"] == ["Description"]  # the first on the entry's topic list
 
-
-def test_epub_pieces_keep_the_chapter(client, db, config, kb):
-    fid = file_id(db, "Modern Herbal")
-    piece = add(client, title="Nettle", body="Nettle leaves sting.", file_id=fid, seq=1)
-    assert piece["source"]["label"] == "TOC Leaves" and piece["source"]["chapter"]
+    entry = get_entry(client, "Nettle")
+    (link,) = entry["links"]
+    assert link == {"id": link["id"], "book_title": "Culpeper", "where": "p. 2", "missing": False}
+    assert entry["text"] == f"# Description\nMy own words.\n\n# Tea\n[The](book:{link['id']}) root of black cohosh is **bitter**."
+    tea = entry["sections"][1]
+    assert tea["html"] == (f'<p><a class="book-link" href="/view/{fid}/1" title="Culpeper, p. 2">The</a> root of '
+                           "black cohosh is <strong>bitter</strong>.</p>")
     with NotesStore.open(config.notes_path) as store:
-        assert store.get_piece(piece["id"]).href == "OEBPS/text/ch2.xhtml"
+        saved = store.find_entry("Nettle").links[link["id"]]
+        assert (saved.path, saved.topic) == (db.get_file(fid)["path"], "Herbalism")
 
 
-def test_other_sources_and_bad_requests(client, db, kb):
-    other = add(client, title="Nettle", body="Top leaves only.", source_ref="Foraging walk",
-                source_url="https://example.org/walk")
-    assert other["source"] == {"type": "other", "ref": "Foraging walk", "url": "https://example.org/walk"}
+def test_epub_text_links_to_the_chapter(client, db, kb):
+    fid = file_id(db, "Modern Herbal")
+    add(client, title="Nettle", body="Nettle leaves sting.", file_id=fid, seq=1)
+    entry = get_entry(client, "Nettle")
+    assert entry["links"][0]["where"] == "TOC Leaves"
+    assert f'href="/view/{fid}/1" title="Modern Herbal, TOC Leaves"' in entry["sections"][0]["html"]
 
+
+def test_bad_requests(client, db, kb):
     def refused(status, **kw):
-        res = client.post("/api/pieces", json=kw, headers=H)
+        res = client.post("/api/entries/add-text", json=kw, headers=H)
         assert res.status_code == status, res.text
         return res.json()["error"]
 
     assert "no text" in refused(400, title="Nettle", body="  ")
     assert "needs a title" in refused(400, title=" ", body="x")
-    assert "web address" in refused(400, title="Nettle", body="x", source_url="file:///c:/secret")
     assert "book and page" in refused(400, title="Nettle", body="x", file_id=file_id(db, "Culpeper"))
     assert "isn't in the index" in refused(400, title="Nettle", body="x", file_id=9999, seq=1)
     assert "isn't in this book" in refused(400, title="Nettle", body="x", file_id=file_id(db, "Culpeper"), seq=999)
-    assert client.post("/api/pieces", json={"title": "Nettle", "body": "x"}).status_code == 403  # no app header
+    assert client.post("/api/entries/add-text", json={"title": "Nettle", "body": "x"}).status_code == 403  # no app header
 
 
 def test_a_book_source_cant_be_forged(client, db, config, kb):
-    piece = add(client, title="Nettle", body="x", file_id=file_id(db, "Culpeper"), seq=1,
-                source_ref="ignored", source_url="https://example.org")
+    # Where text came from is taken from the index, never from the request.
+    add(client, title="Nettle", body="x", file_id=file_id(db, "Culpeper"), seq=1,
+        path="/etc/passwd", book_title="Forged", source_url="https://example.org")
+    entry = get_entry(client, "Nettle")
+    assert entry["links"][0]["book_title"] == "Culpeper"
     with NotesStore.open(config.notes_path) as store:
-        saved = store.get_piece(piece["id"])
-    assert (saved.source_type, saved.source_ref, saved.source_url) == ("book", None, None)
+        assert next(iter(store.find_entry("Nettle").links.values())).path == db.get_file(file_id(db, "Culpeper"))["path"]
 
 
-def test_list_lookup_titles_and_get(client, db, kb):
+def test_saving_the_whole_page(client, db, kb):
+    fid = file_id(db, "Culpeper")
+    add(client, title="Nettle", heading="Tea", body="A cup.", file_id=fid, seq=1)
+    entry = get_entry(client, "Nettle")
+    link_id = entry["links"][0]["id"]
+
+    res = client.put(f"/api/entries/{entry['id']}/text", headers=H, json={
+        "text": f"Stings.\n# Tea\n[A](book:{link_id}) cup, rewritten.\n# Soup\nYoung tops."})
+    assert res.status_code == 200, res.text
+    saved = res.json()
+    assert [(s["heading"], s["body"]) for s in saved["sections"]] == [
+        ("Description", "Stings."), ("Tea", f"[A](book:{link_id}) cup, rewritten."), ("Soup", "Young tops.")]
+    assert 'class="book-link"' in saved["sections"][1]["html"]
+
+    res = client.put(f"/api/entries/{entry['id']}/text", headers=H, json={"text": "# " + "x" * 81 + "\ny"})
+    assert res.status_code == 400 and "at most 80" in res.json()["error"]
+    assert client.put("/api/entries/999/text", headers=H, json={"text": "x"}).status_code == 404
+    assert client.put(f"/api/entries/{entry['id']}/text", json={"text": "x"}).status_code == 403  # no app header
+    assert len(get_entry(client, "Nettle")["sections"]) == 3  # unchanged by the refused saves
+
+
+def test_a_link_to_a_book_thats_gone_shows_its_word_only(client, db, config, kb):
+    add(client, title="Nettle", body="Stings.", file_id=file_id(db, "Culpeper"), seq=1)
+    with NotesStore.open(config.notes_path) as store:
+        store.sync_books(set())
+    html = get_entry(client, "Nettle")["sections"][0]["html"]
+    assert html == ('<p><span class="book-link missing" title="Culpeper, p. 2 (no longer in your library)">'
+                    "Stings</span>.</p>")
+
+
+def test_list_lookup_titles_and_saved_from_page(client, db, kb):
     fid = file_id(db, "Culpeper")
     add(client, title="Nettle", heading="Tea", body="a", file_id=fid, seq=1)
     add(client, title="Nettle", heading="Description", body="b")
     add(client, title="Birch Tree", heading="Poultice", body="c")
 
     listing = client.get("/api/entries").json()
-    assert [(e["title"], e["headings"], e["pieces"]) for e in listing["entries"]] == [
-        ("Birch Tree", ["Poultice"], 1), ("Nettle", ["Description", "Tea"], 2)]
+    assert [(e["title"], e["headings"]) for e in listing["entries"]] == [
+        ("Birch Tree", ["Poultice"]), ("Nettle", ["Description", "Tea"])]
     assert listing["headings"][0] == "Description"
     assert [e["title"] for e in client.get("/api/entries?topic=Herbalism").json()["entries"]] == ["Nettle"]
 
@@ -97,16 +132,13 @@ def test_list_lookup_titles_and_get(client, db, kb):
     found = client.get("/api/entries/lookup?title=NETTLE").json()["entry"]
     assert (found["title"], found["headings"]) == ("Nettle", ["Description", "Tea"])
     assert client.get("/api/entries/lookup?title=Yarrow").json()["entry"] is None
-
-    entry = client.get(f"/api/entries/{found['id']}").json()
-    assert [(s["heading"], [p["body"] for p in s["pieces"]]) for s in entry["sections"]] == [
-        ("Description", ["b"]), ("Tea", ["a"])]
-    assert entry["sections"][1]["pieces"][0]["source"]["view_url"] == f"/view/{fid}/1"
     assert client.get("/api/entries/999").status_code == 404
 
-    page = client.get(f"/api/pieces?file_id={fid}&seq=1").json()["pieces"]
-    assert [(p["entry_title"], p["heading"], p["body"]) for p in page] == [("Nettle", "Tea", "a")]
-    assert client.get(f"/api/pieces?file_id={fid}&seq=2").json() == {"pieces": []}
+    saved = client.get(f"/api/saved?file_id={fid}&seq=1").json()["saved"]
+    assert saved == [{"entry_id": found["id"], "entry_title": "Nettle", "heading": "Tea", "text": "a",
+                      "url": f"/kb/entry/{found['id']}#h-tea"}]
+    assert client.get(f"/api/saved?file_id={fid}&seq=2").json() == {"saved": []}
+    assert client.get("/api/saved?file_id=9999&seq=1").status_code == 404
 
 
 def test_reading_before_there_is_a_notes_file(client, config):
@@ -120,8 +152,8 @@ def test_reading_before_there_is_a_notes_file(client, config):
 
 
 def test_search(client):
-    add(client, title="Yarrow", heading="Tea", body="Mix with nettle & <honey>.")
-    add(client, title="Nettle", heading="Description", body="Stings.")
+    add(client, title="Yarrow", body="# Tea\nMix with nettle & <honey>.")
+    add(client, title="Nettle", body="# Description\nStings.")
     res = client.get("/api/entries/search?q=nettle").json()
     assert res["total"] == 2
     nettle, yarrow = res["entries"]
@@ -130,34 +162,11 @@ def test_search(client):
     assert client.get("/api/entries/search?q=AND").status_code == 400
 
 
-def test_edit_move_and_delete_pieces(client):
-    a = add(client, title="Nettle", heading="Tea", body="a")
-    b = add(client, title="Nettle", heading="Tea", body="b")
-
-    res = client.put(f"/api/pieces/{a['id']}", json={"body": "a, rewritten"}, headers=H)
-    assert res.status_code == 200 and [p["body"] for p in res.json()["pieces"]] == ["a, rewritten"]
-    assert client.put(f"/api/pieces/{a['id']}", json={"body": " "}, headers=H).status_code == 400
-    assert client.put("/api/pieces/999", json={"body": "x"}, headers=H).status_code == 404
-
-    moved = client.post(f"/api/pieces/{b['id']}/move", json={"position": 0}, headers=H).json()
-    assert moved["position"] == 0
-    moved = client.post(f"/api/pieces/{a['id']}/move", json={"heading": "Tincture"}, headers=H).json()
-    assert moved["heading"] == "Tincture"
-    moved = client.post(f"/api/pieces/{a['id']}/move", json={"title": "Yarrow"}, headers=H).json()
-    assert (moved["entry_title"], moved["heading"]) == ("Yarrow", "Tincture")
-    assert client.post(f"/api/pieces/{a['id']}/move", json={"position": -1}, headers=H).status_code == 422
-    assert client.post("/api/pieces/999/move", json={"heading": "Tea"}, headers=H).status_code == 404
-
-    assert client.delete(f"/api/pieces/{a['id']}", headers=H).json() == {"deleted": a["id"]}
-    assert client.delete(f"/api/pieces/{a['id']}", headers=H).status_code == 404
-    assert client.delete(f"/api/pieces/{b['id']}").status_code == 403
-
-
 def test_entries_tags_aliases_rename_and_delete(client):
     res = client.post("/api/entries", json={"title": "Birch Tree", "tags": ["Joint pain"]}, headers=H)
     assert res.status_code == 201
     birch = res.json()
-    assert (birch["title"], birch["tags"], birch["sections"]) == ("Birch Tree", ["Joint pain"], [])
+    assert (birch["title"], birch["tags"], birch["sections"], birch["text"]) == ("Birch Tree", ["Joint pain"], [], "")
     assert client.post("/api/entries", json={"title": "birch tree"}, headers=H).status_code == 400
 
     eid = birch["id"]
@@ -172,8 +181,8 @@ def test_entries_tags_aliases_rename_and_delete(client):
     assert client.delete("/api/entries/aliases?alias=Betula", headers=H).json() == {"deleted": "Betula"}
     assert client.delete("/api/entries/aliases?alias=Betula", headers=H).status_code == 404
 
-    add(client, title="Birch", heading="Infusion", body="Leaves.")
-    add(client, title="Birch", heading="Tea", body="Sap.")
+    add(client, title="Birch", body="# Infusion\nLeaves.")
+    add(client, title="Birch", body="# Tea\nSap.")
     birch2 = client.get("/api/entries/lookup?title=Birch").json()["entry"]["id"]
     assert client.post(f"/api/entries/{birch2}/headings/rename", json={"heading": "infusion", "new_heading": "tea"},
                        headers=H).json() == {"heading": "Tea"}
@@ -185,7 +194,7 @@ def test_entries_tags_aliases_rename_and_delete(client):
     assert merged == {"id": eid, "title": "Birch Tree", "merged": True}
     entry = client.get(f"/api/entries/{eid}").json()
     assert entry["aliases"] == ["Birch"]
-    assert [(s["heading"], [p["body"] for p in s["pieces"]]) for s in entry["sections"]] == [("Tea", ["Sap.", "Leaves."])]
+    assert [(s["heading"], s["body"]) for s in entry["sections"]] == [("Tea", "Sap.\n\nLeaves.")]
     assert client.post(f"/api/entries/{birch2}/rename", json={"title": "x"}, headers=H).status_code == 404
 
     assert client.delete(f"/api/entries/{eid}", headers=H).json() == {"deleted": eid}
@@ -195,15 +204,9 @@ def test_entries_tags_aliases_rename_and_delete(client):
 
 def test_headings_typed_in_the_text(client, db, kb):
     fid = file_id(db, "Culpeper")
-    res = client.post("/api/pieces", json={
-        "title": "nettle", "file_id": fid, "seq": 1,
-        "body": "Stings.\n# tea\nA cup a day.\n\n#Hair rinse\nFor shine.\n# Tincture\n",
-    }, headers=H)
-    assert res.status_code == 201
-    data = res.json()
-    assert (data["entry_title"], data["new_entry"]) == ("Nettle", True)
-    assert [(p["heading"], p["body"], p["source"]["type"]) for p in data["pieces"]] == [
-        ("Description", "Stings.", "book"), ("Tea", "A cup a day.", "book"), ("Hair rinse", "For shine.", "book")]
+    data = add(client, title="nettle", file_id=fid, seq=1,
+               body="Stings.\n# tea\nA cup a day.\n\n#Hair rinse\nFor shine.\n# Tincture\n")
+    assert (data["entry_title"], data["new_entry"], data["headings"]) == ("Nettle", True, ["Description", "Tea", "Hair rinse"])
 
     # A new heading goes on the end of the entry's topic list (the book's topic), and only that one.
     names = [h["name"] for h in client.get("/api/headings?topic=Herbalism").json()["headings"]]
@@ -213,18 +216,7 @@ def test_headings_typed_in_the_text(client, db, kb):
     # A title that would make a new entry is offered the given topic's list.
     assert client.get("/api/entries/lookup?title=Water&topic=Survival").json() == {"entry": None, "headings": []}
 
-    # Editing: a # line first moves the text, and further ones add text.
-    tea = data["pieces"][1]
-    res = client.put(f"/api/pieces/{tea['id']}", json={"body": "# Infused oil\nIn olive oil.\n# Tea\nTwo cups."},
-                     headers=H).json()
-    assert [(p["heading"], p["body"], p["source"]["type"]) for p in res["pieces"]] == [
-        ("Infused oil", "In olive oil.", "book"), ("Tea", "Two cups.", "book")]
-    entry = client.get(f"/api/entries/{data['entry_id']}").json()
-    assert [s["heading"] for s in entry["sections"]] == ["Description", "Tea", "Infused oil", "Hair rinse"]
-
-    res = client.put(f"/api/pieces/{tea['id']}", json={"body": "# Tea\n"}, headers=H)
-    assert res.status_code == 400 and "delete it" in res.json()["error"]
-    res = client.post("/api/pieces", json={"title": "Nettle", "body": "# Tea\n\n# Tincture"}, headers=H)
+    res = client.post("/api/entries/add-text", json={"title": "Nettle", "body": "# Tea\n\n# Tincture"}, headers=H)
     assert res.status_code == 400 and "no text" in res.json()["error"]
 
 
@@ -235,11 +227,11 @@ def test_headings_before_there_is_a_notes_file(client, config):
 
 def test_topics_for_new_entries_and_moving_them(client, db):
     # A topic with no sub-headings yet needs one typed.
-    res = client.post("/api/pieces", json={"title": "Water", "body": "Boil it.", "topic": "Survival"}, headers=H)
+    res = client.post("/api/entries/add-text", json={"title": "Water", "body": "Boil it.", "topic": "Survival"}, headers=H)
     assert res.status_code == 400 and "Survival has no sub-headings yet" in res.json()["error"]
     water = add(client, title="Water", body="# Method\nBoil it.", topic="Survival")
     assert client.get(f"/api/entries/{water['entry_id']}").json()["topic"] == "Survival"
-    assert add(client, title="Water", body="A rolling boil.")["heading"] == "Method"  # now the default
+    assert add(client, title="Water", body="A rolling boil.")["headings"] == ["Method"]  # now the default
     assert client.get("/api/headings?topic=survival").json()["headings"] == [{"name": "Method", "entries": 1}]
     assert "Survival" in client.get("/api/headings").json()["topics"]
 

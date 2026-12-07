@@ -1,13 +1,13 @@
-"""The KB entries API: entries (Nettle), their sub-headings and the pieces of text under them.
+"""The KB entries API: entries (Nettle), each one page of text under its sub-headings.
 
 Text saved from a book is sent with the book's index id and page (``file_id`` and
 ``seq``). Where it came from is then taken from the index, never from the request, as
-for book notes. It's kept with the piece but the screens don't show it: it's for
-"Saved from this page", links back to the book, and spotting book text before publishing.
+for book notes, and the first word of the text is linked to the page.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from html import escape
 
@@ -17,9 +17,14 @@ from pydantic import BaseModel, Field
 from .. import ai, markdown
 from ..config import Config
 from ..db import Database
-from ..entries import Entry, EntryHit, EntryInvalid, EntrySummary, Piece
+from ..entries import BookLink, Entry, EntryHit, EntryInvalid, EntrySummary, Piece
 from ..search import QueryError
 from .notes_api import book_source, file_ids, open_notes_for
+
+
+def heading_id(heading: str) -> str:
+    """The id of a sub-heading on an entry's page, for links like #h-infused-oil."""
+    return "h-" + (re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-") or "x")
 
 # Marks around matched words in snippets, turned into <mark> after escaping.
 _OPEN, _CLOSE = "\x02", "\x03"
@@ -31,7 +36,7 @@ class EntryIn(BaseModel):
     topic: str = ""  # whose sub-headings it uses; "" for none
 
 
-class PieceIn(BaseModel):
+class AddTextIn(BaseModel):
     title: str  # the entry: made if there isn't one with this title or other name
     # Lines starting with # in the body are sub-headings for the text after them. Text
     # before any goes under `heading`, or if that's empty the first sub-heading on the list.
@@ -40,21 +45,12 @@ class PieceIn(BaseModel):
     # from a book: its id in the index and its page (PDF) or spine position (EPUB)
     file_id: int | None = None
     seq: int | None = None
-    # from somewhere else (both optional)
-    source_ref: str | None = None
-    source_url: str | None = None
     # A new entry's topic. Without it, a book's topic, or none.
     topic: str | None = None
 
 
-class PieceEditIn(BaseModel):
-    body: str  # may start with a # line to move it to another sub-heading; more # lines add text
-
-
-class PieceMoveIn(BaseModel):
-    title: str | None = None  # another entry
-    heading: str | None = None  # another sub-heading
-    position: int | None = Field(default=None, ge=0)  # 0 = first in its sub-heading
+class PageIn(BaseModel):
+    text: str  # the whole page: "# Tea" lines for sub-headings, each followed by its text
 
 
 class TitleIn(BaseModel):
@@ -98,6 +94,28 @@ def snippet_html(snippet: str) -> str:
     return escape(snippet).replace(_OPEN, "<mark>").replace(_CLOSE, "</mark>")
 
 
+def book_lookup(db: Database, links: dict[int, BookLink]):
+    """For markdown.render: what each book link in an entry points to. A book that's gone
+    from the library shows its words without a link."""
+    ids = file_ids(db, links.values())
+
+    def find(link_id: int) -> dict | None:
+        link = links.get(link_id)
+        if link is None:
+            return None
+        file_id = ids.get(link.path)
+        if link.source_missing or file_id is None:
+            return {"url": None, "missing": True, "title": f"{link.description} (no longer in your library)"}
+        return {"url": f"/view/{file_id}/{link.seq}", "missing": False, "title": link.description}
+    return find
+
+
+def entry_sections(db: Database, entry: Entry) -> list[dict]:
+    """An entry's sub-headings with their text as HTML, book links and all."""
+    find = book_lookup(db, entry.links)
+    return [{"heading": s.heading, "body": s.body, "html": markdown.render(s.body, find)} for s in entry.sections]
+
+
 def add_entries_routes(
     app: FastAPI,
     config: Config,
@@ -107,35 +125,18 @@ def add_entries_routes(
     def open_notes(*, create: bool = True):
         return open_notes_for(config, create=create)
 
-    def piece_json(piece: Piece, ids: dict[str, int]) -> dict:
-        source: dict = {"type": piece.source_type}
-        if piece.source_type == "book":
-            file_id = ids.get(piece.path) if not piece.source_missing else None
-            source.update(
-                book_title=piece.book_title, label=piece.label, seq=piece.seq, file_id=file_id,
-                missing=piece.source_missing, chapter=bool(piece.href),
-                view_url=f"/view/{file_id}/{piece.seq}" if file_id is not None else None,
-            )
-        elif piece.source_type == "other":
-            source.update(ref=piece.source_ref, url=piece.source_url)
-        return {
-            "id": piece.id, "entry_id": piece.entry_id, "entry_title": piece.entry_title,
-            "heading": piece.heading, "position": piece.position, "body": piece.body,
-            "body_html": markdown.render(piece.body), "source": source,
-            "created": piece.created, "updated": piece.updated,
-        }
-
     def summary_json(entry: EntrySummary) -> dict:
         return {"id": entry.id, "title": entry.title, "aliases": entry.aliases, "tags": entry.tags,
-                "topic": entry.topic, "headings": entry.headings, "pieces": entry.pieces, "updated": entry.updated}
+                "topic": entry.topic, "headings": entry.headings, "updated": entry.updated}
 
     def entry_json(db: Database, entry: Entry) -> dict:
-        ids = file_ids(db, [p for s in entry.sections for p in s.pieces])
         return {
             "id": entry.id, "title": entry.title, "aliases": entry.aliases, "tags": entry.tags,
-            "topic": entry.topic,
-            "sections": [{"heading": s.heading, "pieces": [piece_json(p, ids) for p in s.pieces]}
-                         for s in entry.sections],
+            "topic": entry.topic, "text": entry.text,
+            "sections": [{"heading": s["heading"], "body": s["body"], "html": str(s["html"])}
+                         for s in entry_sections(db, entry)],
+            "links": [{"id": link.id, "book_title": link.book_title, "where": link.where,
+                       "missing": link.source_missing} for link in entry.links.values()],
             "created": entry.created, "updated": entry.updated,
         }
 
@@ -217,15 +218,17 @@ def add_entries_routes(
         with open_db() as db, open_notes(create=False) as store:
             return entry_json(db, entry_or_404(store, entry_id))
 
-    @app.get("/api/pieces")
-    def page_pieces(file_id: int, seq: int):
+    @app.get("/api/saved")
+    def saved_from_page(file_id: int, seq: int):
         """Text saved from one page or chapter, for the viewer's "Saved from this page"."""
         with open_db() as db, open_notes(create=False) as store:
             row = db.get_file(file_id)
             if row is None:
                 raise HTTPException(404, "That book isn't in the index any more.")
-            found = store.pieces_for_page(row["path"], seq) if store else []
-            return {"pieces": [piece_json(p, {row["path"]: file_id}) for p in found]}
+            found = store.saved_from_page(row["path"], seq) if store else []
+        return {"saved": [{"entry_id": t.entry_id, "entry_title": t.entry_title, "heading": t.heading,
+                           "text": t.text, "url": f"/kb/entry/{t.entry_id}#{heading_id(t.heading)}"}
+                          for t in found]}
 
     # --- Writing -------------------------------------------------------------------
 
@@ -236,55 +239,34 @@ def add_entries_routes(
             topic = store.topic_name(data.topic, library_topics(db))
             return entry_json(db, checked(lambda: store.create_entry(data.title, data.tags, topic)))
 
-    @app.post("/api/pieces", status_code=201)
-    def add_piece(data: PieceIn, x_book_searchie: str | None = Header(default=None)):
-        """Add text to an entry, making the entry if it's new. Each part goes to the end of
-        its sub-heading."""
+    @app.post("/api/entries/add-text", status_code=201)
+    def add_text(data: AddTextIn, x_book_searchie: str | None = Header(default=None)):
+        """Add text to the end of an entry's page, making the entry if it's new. Each part
+        goes to the end of its sub-heading. Text from a book has its first word linked to
+        the page."""
         require_app_header(x_book_searchie)
         with open_db() as db:
-            piece = Piece(body=data.body, source_ref=data.source_ref, source_url=data.source_url)
+            source = None
             if data.file_id is not None or data.seq is not None:
                 if data.file_id is None or data.seq is None:
                     raise HTTPException(400, "Text from a book needs the book and page it came from.")
-                for name, value in book_source(db, config, data.file_id, data.seq).items():
-                    setattr(piece, name, value)
-                piece.source_ref = piece.source_url = None
+                source = Piece(body="", **book_source(db, config, data.file_id, data.seq))
             text = f"# {data.heading}\n{data.body}" if data.heading.strip() else data.body
             with open_notes() as store:
-                saved, new = checked(lambda: store.add_text(data.title, text, piece, data.topic))
-                ids = file_ids(db, saved)
-                return {"entry_id": saved[0].entry_id, "entry_title": saved[0].entry_title, "new_entry": new,
-                        "pieces": [piece_json(p, ids) for p in saved]}
+                added = checked(lambda: store.add_text(data.title, text, source, data.topic))
+        return {"entry_id": added.entry_id, "entry_title": added.entry_title, "new_entry": added.new_entry,
+                "headings": added.headings}
 
-    @app.put("/api/pieces/{piece_id}")
-    def edit_piece(piece_id: int, data: PieceEditIn, x_book_searchie: str | None = Header(default=None)):
-        """Change a piece's text. Where it came from stays as it was. Returns the piece, then
-        any pieces added by # lines after the first."""
+    @app.put("/api/entries/{entry_id}/text")
+    def save_page(entry_id: int, data: PageIn, x_book_searchie: str | None = Header(default=None)):
+        """Replace an entry's whole page: "# Tea" lines for its sub-headings, each followed
+        by its text."""
         require_app_header(x_book_searchie)
         with open_db() as db, open_notes(create=False) as store:
-            saved = checked(lambda: store.edit_text(piece_id, data.body)) if store else None
-            if saved is None:
-                raise HTTPException(404, "That text isn't in your KB. It may have been deleted.")
-            ids = file_ids(db, saved)
-            return {"pieces": [piece_json(p, ids) for p in saved]}
-
-    @app.post("/api/pieces/{piece_id}/move")
-    def move_piece(piece_id: int, data: PieceMoveIn, x_book_searchie: str | None = Header(default=None)):
-        require_app_header(x_book_searchie)
-        with open_db() as db, open_notes(create=False) as store:
-            saved = checked(lambda: store.move_piece(piece_id, title=data.title, heading=data.heading,
-                                                     position=data.position)) if store else None
-            if saved is None:
-                raise HTTPException(404, "That text isn't in your KB. It may have been deleted.")
-            return piece_json(saved, file_ids(db, [saved]))
-
-    @app.delete("/api/pieces/{piece_id}")
-    def delete_piece(piece_id: int, x_book_searchie: str | None = Header(default=None)):
-        require_app_header(x_book_searchie)
-        with open_notes(create=False) as store:
-            if store is None or not store.delete_piece(piece_id):
-                raise HTTPException(404, "That text isn't in your KB. It may have been deleted.")
-        return {"deleted": piece_id}
+            entry = checked(lambda: store.save_entry_text(entry_id, data.text)) if store else None
+            if entry is None:
+                raise HTTPException(404, "That entry isn't in your KB. It may have been deleted or merged.")
+            return entry_json(db, entry)
 
     @app.delete("/api/entries/aliases")
     def remove_alias(alias: str, x_book_searchie: str | None = Header(default=None)):
@@ -329,7 +311,7 @@ def add_entries_routes(
             raise HTTPException(404, "AI tag suggestions are off. Turn them on with [ai] enabled = true in the config.")
         with open_notes(create=False) as store:
             entry = entry_or_404(store, entry_id)
-            text = "\n\n".join(f"{s.heading}:\n" + "\n\n".join(p.body for p in s.pieces) for s in entry.sections)
+            text = "\n\n".join(f"{s.heading}:\n{markdown.plain_links(s.body)}" for s in entry.sections)
             try:
                 found = ai.suggest_entry_tags(config, store, title=entry.title, text=text, current=entry.tags)
             except ai.AiUnavailable as e:

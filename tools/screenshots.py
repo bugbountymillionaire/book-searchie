@@ -3,11 +3,14 @@
     pip install playwright
     python tools/demo_library.py E:/BookSearchieDemo
     python tools/screenshots.py E:/BookSearchieDemo --browser msedge
+    python tools/screenshots.py /data/BookSearchieDemo --browser-path /usr/bin/brave kb save-to-kb
 
-Starts Book-Searchie on the demo library (port 8005), photographs six pages at 1280x800
-in light mode into docs/screenshots/, and stops the server again.
+Starts Book-Searchie on the demo library (port 8005), photographs seven pages at 1280x800
+in light mode into docs/screenshots/, and stops the server again. Name some (kb,
+save-to-kb, ...) to take only those.
 
---browser picks an installed browser: msedge or chrome. Without it, Playwright's own
+--browser picks an installed browser: msedge or chrome; --browser-path any other
+Chromium-based browser, such as Brave or Chromium. Without either, Playwright's own
 Chromium is used, which needs a one-off `playwright install chromium`.
 
 The "Can't search" screenshot shows where the demo's OCR copies would go, which is inside
@@ -53,11 +56,6 @@ def best_section(db: sqlite3.Connection, file_id: int, word: str) -> int:
     return seq
 
 
-def open_sections(page) -> None:
-    """Open every sub-heading of the KB entry."""
-    page.evaluate("document.querySelectorAll('.kb-section').forEach((d) => (d.open = true))")
-
-
 def save_to_kb(page) -> None:
     """Select the paragraph with the match, press s, and start a sub-heading after it."""
     page.evaluate("""() => {
@@ -87,7 +85,8 @@ def shots(config_path: Path) -> list[tuple[str, str, object]]:
     notes = sqlite3.connect(config.notes_path)
     # The chapter the demo's Comfrey text was saved from, so the panel lists it.
     (comfrey_seq,) = notes.execute(
-        "SELECT seq FROM pieces WHERE path = ? AND body LIKE 'The water of Comfrey%'", (str(herbal_path),)).fetchone()
+        "SELECT b.seq FROM book_links b JOIN section_links sl ON sl.link_id = b.id JOIN sections s ON s.id = sl.section_id"
+        " WHERE b.path = ? AND s.body LIKE '%[The](book:' || b.id || ') water of Comfrey%'", (str(herbal_path),)).fetchone()
     (nettle,) = notes.execute("SELECT id FROM entries WHERE title = 'Nettle'").fetchone()
     return [
         ("search", "/?q=honey", ""),
@@ -95,7 +94,8 @@ def shots(config_path: Path) -> list[tuple[str, str, object]]:
         ("pdf-viewer", f"/view/{joints}/{best_pdf_page(joints_path, 'dovetail')}?q=dovetail", "n"),
         ("epub-viewer", f"/view/{herbal}/{best_section(db, herbal, 'comfrey')}?q=comfrey", ""),
         ("cant-search", "/problems", ""),
-        ("kb", f"/kb/entry/{nettle}", open_sections),
+        ("kb", f"/kb/entry/{nettle}", ""),
+        ("sub-headings", "/kb/headings?topic=Herbalism", ""),
         ("save-to-kb", f"/view/{herbal}/{comfrey_seq}?q=comfrey", save_to_kb),
     ]
 
@@ -115,7 +115,9 @@ def wait_for_server(server: subprocess.Popen) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("demo", type=Path, help="the folder tools/demo_library.py built")
+    parser.add_argument("names", nargs="*", help="only these screenshots, e.g. kb save-to-kb")
     parser.add_argument("--browser", choices=["msedge", "chrome"], help="use an installed browser")
+    parser.add_argument("--browser-path", help="use another Chromium-based browser, e.g. /usr/bin/brave")
     args = parser.parse_args()
     demo = args.demo.resolve()
     if demo.is_relative_to(Path.home()):
@@ -128,6 +130,12 @@ def main() -> None:
     from playwright.sync_api import sync_playwright  # only needed here
 
     plan = shots(config_path)
+    if args.names:
+        unknown = set(args.names) - {name for name, _, _ in plan}
+        if unknown:
+            raise SystemExit(f"No screenshot called {', '.join(sorted(unknown))}; "
+                             f"there's {', '.join(name for name, _, _ in plan)}.")
+        plan = [shot for shot in plan if shot[0] in args.names]
     OUT.mkdir(parents=True, exist_ok=True)
     server = subprocess.Popen(
         [sys.executable, "-m", "book_searchie", "--config", str(config_path), "serve", "--no-browser"],
@@ -136,7 +144,7 @@ def main() -> None:
     try:
         wait_for_server(server)
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel=args.browser)
+            browser = p.chromium.launch(channel=args.browser, executable_path=args.browser_path)
             page = browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="light")
             for name, url, keys in plan:
                 page.goto(BASE + url)

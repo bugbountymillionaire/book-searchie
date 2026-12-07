@@ -1,6 +1,6 @@
 // "Save to KB" panel in the viewer: save text from this page to an entry (Nettle), with
-// sub-headings typed in the text ("# Tea"), and see, edit or delete what's already been
-// saved from the page. The sub-headings offered are the entry's topic's, or for a new
+// sub-headings typed in the text ("# Tea"), and see what's already been saved from the page
+// (it's edited on the entry's page). The first word of saved text links back to the page. The sub-headings offered are the entry's topic's, or for a new
 // entry the book's topic's: each topic has its own list. The panel stays open from page to page (and book to book), keeping
 // the entry and any unsaved text, until it's closed. Its width can be dragged.
 (function () {
@@ -19,9 +19,7 @@
   const ghost = $("kb-ghost");
   const status = $("kb-status");
   const saveButton = $("kb-save");
-  const cancelEdit = $("kb-cancel-edit");
   const HEADERS = { "Content-Type": "application/json", "X-Book-Searchie": "1" };
-  let editing = null; // the piece being edited, if any
   let entry = null; // the entry the title goes to, or null for a new one
   let pendingTags = []; // tags for a new entry, given to it once it's saved
   let headings = []; // the sub-headings of the entry's topic (or the book's), in order
@@ -96,8 +94,7 @@
     remembered = writeStore(sessionStorage, STATE_KEY, {
       open: !panel.hidden,
       entry: entryInput.value,
-      // Text being edited belongs to a piece on this page, so it isn't carried over.
-      text: editing ? "" : text.value,
+      text: text.value,
       tags: pendingTags,
     });
   }
@@ -113,7 +110,7 @@
     if (!restoring && matchMedia("(pointer: fine)").matches) {
       (entryInput.value ? text : entryInput).focus({ preventScroll: true });
     }
-    loadPieces();
+    loadSaved();
     entryInput.value.trim() ? lookup() : loadHeadings();
     remember();
   }
@@ -335,17 +332,6 @@
   });
 
   // --- Saving ------------------------------------------------------------------
-  function endEdit() {
-    editing = null;
-    saveButton.textContent = "Save";
-    cancelEdit.hidden = true;
-  }
-  cancelEdit.addEventListener("click", () => {
-    endEdit();
-    text.value = "";
-    remember();
-    say("");
-  });
 
   form.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
@@ -359,10 +345,6 @@
     }
   });
 
-  const where = (pieces) => {
-    const names = [...new Set(pieces.map((p) => p.heading))];
-    return `${pieces[0].entry_title} › ${names.join(", ")}`;
-  };
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -379,41 +361,25 @@
     }
     saveButton.disabled = true;
     try {
-      let saved, entryTitle;
-      if (editing) {
-        saved = (await call(`/api/pieces/${editing.id}`, {
-          method: "PUT", headers: HEADERS, body: JSON.stringify({ body: text.value }),
-        })).pieces;
-        if (!same(title, editing.entry_title)) {
-          // Changing the entry while editing moves the text there.
-          saved = await Promise.all(saved.map((p) =>
-            call(`/api/pieces/${p.id}/move`, { method: "POST", headers: HEADERS, body: JSON.stringify({ title }) })));
-        }
-        entryTitle = saved[0].entry_title;
-        say(`Changes saved in ${where(saved)}.`, "ok");
-        endEdit();
-      } else {
-        const res = await call("/api/pieces", {
-          method: "POST", headers: HEADERS,
-          body: JSON.stringify({ title, body: text.value, file_id: fileId, seq }),
+      const res = await call("/api/entries/add-text", {
+        method: "POST", headers: HEADERS,
+        body: JSON.stringify({ title, body: text.value, file_id: fileId, seq }),
+      });
+      if (res.new_entry && pendingTags.length) {
+        await call(`/api/entries/${res.entry_id}/tags`, {
+          method: "PUT", headers: HEADERS, body: JSON.stringify({ tags: pendingTags }),
         });
-        if (res.new_entry && pendingTags.length) {
-          await call(`/api/entries/${res.entry_id}/tags`, {
-            method: "PUT", headers: HEADERS, body: JSON.stringify({ tags: pendingTags }),
-          });
-        }
-        saved = res.pieces;
-        entryTitle = res.entry_title;
-        say(`Saved to ${where(saved)}${res.new_entry ? " (new entry)" : ""}.`, "ok");
       }
-      // Keep the entry for the next piece; only the text is cleared. The text box lets go
+      const entryTitle = res.entry_title;
+      say(`Saved to ${entryTitle} › ${res.headings.join(", ")}${res.new_entry ? " (new entry)" : ""}.`, "ok");
+      // Keep the entry for the next text; only the text is cleared. The text box lets go
       // of the keyboard, so n goes straight to the next match and s adds the next text.
       text.value = "";
       pendingTags = [];
       entryInput.value = entryTitle;
       remember();
       text.blur();
-      await Promise.all([lookup(), loadPieces()]);
+      await Promise.all([lookup(), loadSaved()]);
     } catch (err) {
       say(err.message, "error");
     } finally {
@@ -421,68 +387,40 @@
     }
   });
 
-  // Unsaved text goes with you to the next page. Only warn when it can't: when it's an edit
-  // to text saved from this page, or the browser won't store it.
+  // Unsaved text goes with you to the next page. Only warn when it can't: when the browser
+  // won't store it.
   for (const box of [entryInput, text]) box.addEventListener("input", remember);
   window.addEventListener("pagehide", remember);
   window.addEventListener("beforeunload", (e) => {
     remember();
-    if (text.value.trim() && (editing || !remembered)) e.preventDefault();
+    if (text.value.trim() && !remembered) e.preventDefault();
   });
 
   // --- Text already saved from this page ---------------------------------------------
   const existing = $("kb-existing");
   const existingList = $("kb-existing-list");
 
-  async function loadPieces() {
-    let pieces;
+  async function loadSaved() {
+    let saved;
     try {
-      pieces = (await call(`/api/pieces?${new URLSearchParams({ file_id: fileId, seq })}`)).pieces;
+      saved = (await call(`/api/saved?${new URLSearchParams({ file_id: fileId, seq })}`)).saved;
     } catch (err) {
       say(err.message, "error");
       return;
     }
-    existing.hidden = !pieces.length;
-    $("kb-existing-count").textContent = `(${pieces.length})`;
-    existingList.replaceChildren(...pieces.map(pieceItem));
+    existing.hidden = !saved.length;
+    $("kb-existing-count").textContent = `(${saved.length})`;
+    existingList.replaceChildren(...saved.map(savedItem));
   }
 
-  function pieceItem(piece) {
+  // Text saved from this page, with a link to it on its entry's page, where it's edited.
+  function savedItem(item) {
     const li = el("li");
-    li.append(el("div", { className: "kb-piece-where", textContent: `${piece.entry_title} › ${piece.heading}` }));
-    const words = piece.body.replace(/\s+/g, " ");
+    const where = el("a", { className: "kb-piece-where", href: item.url, textContent: `${item.entry_title} › ${item.heading}` });
+    where.title = "Open the entry, to change or delete this text";
+    li.append(where);
+    const words = item.text.replace(/\s+/g, " ");
     li.append(el("div", { className: "kb-piece-text", textContent: words.length > 140 ? words.slice(0, 140) + "…" : words }));
-    const actions = el("div", { className: "kb-note-actions" });
-    const edit = el("button", { type: "button", className: "link-button", textContent: "Edit" });
-    edit.addEventListener("click", () => {
-      if (text.value.trim() && !confirm("Replace the text you're writing?")) return;
-      editing = piece;
-      entryInput.value = piece.entry_title;
-      // The sub-heading goes in the text, where it can be changed to move the text.
-      text.value = `# ${piece.heading}\n${piece.body}`;
-      saveButton.textContent = "Save changes";
-      cancelEdit.hidden = false;
-      say(`Editing text in ${piece.entry_title} › ${piece.heading}.`);
-      lookup();
-      text.focus();
-    });
-    const del = el("button", { type: "button", className: "link-button danger", textContent: "Delete" });
-    del.addEventListener("click", async () => {
-      if (!confirm(`Delete this text from ${piece.entry_title} › ${piece.heading}?`)) return;
-      try {
-        await call(`/api/pieces/${piece.id}`, { method: "DELETE", headers: HEADERS });
-        if (editing && editing.id === piece.id) {
-          endEdit();
-          text.value = "";
-        }
-        say("Deleted.", "ok");
-        await Promise.all([lookup(), loadPieces()]);
-      } catch (err) {
-        say(err.message, "error");
-      }
-    });
-    actions.append(edit, del);
-    li.append(actions);
     return li;
   }
 

@@ -1,11 +1,12 @@
 """Exporting the KB (JSON for a full backup, Markdown for reading) and restoring a JSON backup.
 
-Version 3 of the JSON backup has the KB's entries (with their topic, sub-headings, text,
-tags and other names), each topic's list of sub-headings, and research records, as well as
-the older notes. Older backups can still be restored: in a version 2 backup there's one
-list of sub-headings and entries have no topic, and a version 1 backup has notes only,
-which are turned into entries. Both are sorted into topics as when the notes file was
-upgraded.
+Version 4 of the JSON backup has the KB's entries (with their topic, other names, tags,
+and each sub-heading's text), the book pages that text links to, each topic's list of
+sub-headings, and research records, as well as the older notes. Older backups can still be
+restored, and are converted as the notes file is when it's upgraded: in versions 2 and 3,
+text is in pieces, each with its source, which become one text per sub-heading with links
+to the books; in a version 2 backup there's one list of sub-headings and entries have no
+topic; and a version 1 backup has notes only, which are turned into entries.
 """
 
 from __future__ import annotations
@@ -16,12 +17,12 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .entries import (ENTRY_TAG_KIND, Entry, EntryInvalid, Piece, clean_entry_tag, clean_heading, clean_title,
-                      rebuild_heading_lists, validate_piece)
+from .entries import (BOOK_LINK, Entry, EntryInvalid, Piece, _check_body, clean_entry_tag, clean_heading,
+                      clean_title, most_common_topic, rebuild_heading_lists, validate_piece)
 from .notes import SOURCE_TYPES, Note, NoteInvalid, NotesStore, Tag, clean_tag_name, validate
 
 FORMAT = "book-searchie-notes"
-VERSION = 3
+VERSION = 4
 
 
 class RestoreError(ValueError):
@@ -58,40 +59,27 @@ def _aliases(store: NotesStore) -> list[dict]:
     return [{"kind": r["kind"], "tag": r["name"], "alias": r["alias"]} for r in rows]
 
 
-def _source_dict(p) -> dict | None:
-    if p.source_type == "book":
-        return {"path": p.path, "seq": p.seq, "label": p.label, "book_title": p.book_title,
-                "href": p.href, "missing": p.source_missing}
-    if p.source_type == "other":
-        return {"ref": p.source_ref, "url": p.source_url}
-    return None
-
-
 def _entry_dict(entry: Entry) -> dict:
     return {
         "id": entry.id, "title": entry.title, "topic": entry.topic, "aliases": entry.aliases, "tags": entry.tags,
         "created": entry.created, "updated": entry.updated,
-        "sections": [{
-            "heading": s.heading,
-            "pieces": [{
-                "id": p.id, "body": p.body, "source_type": p.source_type, "topic": p.topic,
-                **({"source": _source_dict(p)} if _source_dict(p) else {}),
-                "created": p.created, "updated": p.updated,
-            } for p in s.pieces],
-        } for s in entry.sections],
+        "sections": [{"heading": s.heading, "body": s.body} for s in entry.sections],
     }
 
 
 def export_json(store: NotesStore) -> dict:
-    """Everything in the KB: entries with their topic, text, sources, tags and other names;
-    each topic's list of sub-headings; research records; the older notes; and other names
-    for tags."""
+    """Everything in the KB: entries with their topic, text, tags and other names; the book
+    pages their text links to ([word](book:<id>)); each topic's list of sub-headings;
+    research records; the older notes; and other names for tags."""
     return {
         "format": FORMAT,
         "version": VERSION,
         "exported": _now(),
         "headings": [{"topic": t, "names": store.headings_for(t)} for t in store.heading_topics()],
         "entries": [_entry_dict(e) for e in store.all_entries()],
+        "book_links": [{"id": link.id, "path": link.path, "seq": link.seq, "label": link.label,
+                        "book_title": link.book_title, "href": link.href, "topic": link.topic,
+                        "missing": link.source_missing, "created": link.created} for link in store.book_links()],
         "research": [{"term": r.term, "path": r.path, "book_title": r.book_title, "topic": r.topic,
                       "done": r.done, "missing": r.source_missing} for r in store.research_records()],
         "notes": [_note_dict(n) for n in store.all_notes()],
@@ -115,44 +103,42 @@ def _file_name(name: str) -> str:
 BOOK_TEXT = ("mark", "omit")  # what an entry's Markdown does with text saved from a book
 
 
-def _piece_source_line(p: Piece) -> str:
-    if p.source_type == "book":
-        where = p.label or ""
-        where = where if p.href or not where else f"p. {where}"
-        book = ", ".join(part for part in (p.book_title or "a book", where) if part)
-        return f"*From {book}: book text, to rewrite in your own words before publishing.*"
-    if p.source_type == "other" and (p.source_ref or p.source_url):
-        if p.source_url:
-            return f"*Source: [{p.source_ref or p.source_url}]({p.source_url})*"
-        return f"*Source: {p.source_ref}*"
-    return ""
+def _paragraphs(text: str) -> list[str]:
+    return [p.strip() for p in re.split(r"\n[ \t]*\n", text.strip())] if text.strip() else []
 
 
 def entry_markdown(entry: Entry, book_text: str = "mark") -> str:
-    """An entry as Markdown: its title, sub-headings as headings, then its text. Text saved
-    from a book is marked as such ("mark") or left out ("omit"), so what's left is ready to
-    publish once the marked text is rewritten."""
+    """An entry as Markdown: its title and topic, sub-headings as headings (in its topic's
+    order), then its text. A paragraph with a link to a book is book text: it's marked as
+    such ("mark") or left out ("omit"), so what's left is ready to publish once the marked
+    text is rewritten. Links to books become plain words: they only work in Book-Searchie."""
     if book_text not in BOOK_TEXT:
         raise ValueError(f"book_text must be one of {', '.join(BOOK_TEXT)}")
     parts = [f"# {entry.title}", ""]
+    if entry.topic:
+        parts += [f"Topic: {entry.topic}", ""]
     if entry.aliases:
         parts += [f"Also called: {', '.join(entry.aliases)}", ""]
     if entry.tags:
         parts += [f"Tags: {', '.join(entry.tags)}", ""]
     left_out = 0
     for section in entry.sections:
-        pieces = [p for p in section.pieces if not (book_text == "omit" and p.source_type == "book")]
-        left_out += len(section.pieces) - len(pieces)
-        if not pieces:
-            continue
-        parts += [f"## {section.heading}", ""]
-        for p in pieces:
-            line = _piece_source_line(p)
-            if line:
-                parts += [line, ""]
-            parts += [p.body.strip(), ""]
+        blocks: list[str] = []
+        for paragraph in _paragraphs(section.body):
+            ids = list(dict.fromkeys(int(m.group(2)) for m in BOOK_LINK.finditer(paragraph)))
+            books = [entry.links[i].description for i in ids if i in entry.links]
+            if books and book_text == "omit":
+                left_out += 1
+                continue
+            if books:
+                blocks.append(f"*From {'; '.join(books)}: book text, to rewrite in your own words before publishing.*")
+            blocks.append(BOOK_LINK.sub(lambda m: m.group(1), paragraph))
+        if blocks:
+            parts += [f"## {section.heading}", ""]
+            for block in blocks:
+                parts += [block, ""]
     if left_out:
-        parts += [f"*{left_out} piece{'s' if left_out != 1 else ''} of book text left out.*", ""]
+        parts += [f"*{left_out} paragraph{'s' if left_out != 1 else ''} of book text left out.*", ""]
     return "\n".join(parts).rstrip() + "\n"
 
 
@@ -219,6 +205,7 @@ def restore(store: NotesStore, data: dict, *, replace: bool = False, notes_path:
             raise RestoreError(f"Note {i} in the backup can't be restored: {e}") from None
         notes.append(note)
     entries = _entries_from(data) if data["version"] >= 2 else None
+    links = _links_from(data) if data["version"] >= 4 else []
 
     if has and notes_path is not None:
         copy = sqlite3.connect(notes_path.with_name(f"{notes_path.name}.before-restore-{datetime.now():%Y%m%d-%H%M%S}.bak"))
@@ -228,7 +215,7 @@ def restore(store: NotesStore, data: dict, *, replace: bool = False, notes_path:
             copy.close()
 
     try:
-        _replace_all(store, notes, data.get("aliases", []), entries, data)
+        _replace_all(store, notes, data.get("aliases", []), entries, links, data)
     except sqlite3.IntegrityError as e:
         raise RestoreError(f"The backup can't be restored as it is ({e}). Nothing was changed.") from None
     return store.entry_count()
@@ -238,8 +225,8 @@ def _restore_heading_lists(store: NotesStore, data: dict, entries: list[dict]) -
     """Each topic's list of sub-headings from a version 3 backup, or from the one list in a
     version 2 backup. Every sub-heading an entry uses ends up on its topic's list."""
     headings = data.get("headings")
-    if data["version"] < 3:
-        rebuild_heading_lists(store, headings if isinstance(headings, list) else [], set_topics=True)
+    if data["version"] < 3:  # entries got their topics from their pieces' (_entries_from)
+        rebuild_heading_lists(store, headings if isinstance(headings, list) else [], set_topics=False)
         return
     for group in headings if isinstance(headings, list) else []:
         if not isinstance(group, dict) or not isinstance(group.get("names"), list):
@@ -255,6 +242,24 @@ def _restore_heading_lists(store: NotesStore, data: dict, entries: list[dict]) -
             store._remember_heading(e["topic"], section["heading"])
 
 
+def _links_from(data: dict) -> list[dict]:
+    """The book links in a version 4 backup, checked, or raise RestoreError."""
+    links = []
+    for i, item in enumerate(data.get("book_links", []), 1):
+        try:
+            seq = item["seq"]
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0 or not str(item["path"]).strip():
+                raise ValueError("it needs a book and a page")
+            links.append({
+                "id": int(item["id"]), "path": str(item["path"]), "seq": seq,
+                **{k: (str(item[k]) if item.get(k) is not None else None) for k in ("label", "book_title", "href", "topic")},
+                "missing": int(bool(item.get("missing"))), "created": str(item.get("created") or _now()),
+            })
+        except (KeyError, TypeError, ValueError) as e:
+            raise RestoreError(f"Book link {i} in the backup can't be restored: {e}") from None
+    return links
+
+
 def _kb_size(store: NotesStore) -> str:
     """What's in the KB, for "Your KB already has ...", or "" if it's empty."""
     entries, notes = store.entry_count(), store.count()
@@ -264,7 +269,8 @@ def _kb_size(store: NotesStore) -> str:
 
 
 def _entries_from(data: dict) -> list[dict]:
-    """The entries in a version 2 or 3 backup, checked, or raise RestoreError."""
+    """The entries in a version 2, 3 or 4 backup, checked, or raise RestoreError. Each
+    section has its text ("body", version 4) or its pieces (versions 2 and 3)."""
     entries = []
     for i, item in enumerate(data.get("entries", []), 1):
         try:
@@ -278,6 +284,14 @@ def _entries_from(data: dict) -> list[dict]:
                 "sections": [],
             }
             for section in item.get("sections", []):
+                heading = clean_heading(section["heading"])
+                if data["version"] >= 4:
+                    body = section.get("body") or ""
+                    if not isinstance(body, str):
+                        raise ValueError(f"the text under {heading} isn't text")
+                    _check_body(heading, body.strip())
+                    entry["sections"].append({"heading": heading, "body": body.strip()})
+                    continue
                 pieces = []
                 for p in section.get("pieces", []):
                     source = p.get("source") or {}
@@ -292,19 +306,27 @@ def _entries_from(data: dict) -> list[dict]:
                     piece.source_missing = bool(source.get("missing"))
                     piece.created, piece.updated = p.get("created") or _now(), p.get("updated") or _now()
                     pieces.append(piece)
-                entry["sections"].append({"heading": clean_heading(section["heading"]), "pieces": pieces})
+                entry["sections"].append({"heading": heading, "pieces": pieces})
+            if data["version"] < 3:  # no topics yet: the one most of its text came from
+                entry["topic"] = most_common_topic([p.topic for s in entry["sections"] for p in s["pieces"]])
         except (EntryInvalid, KeyError, TypeError, ValueError) as e:
             raise RestoreError(f"Entry {i} in the backup can't be restored: {e}") from None
         entries.append(entry)
     return entries
 
 
-def _replace_all(store: NotesStore, notes: list[Note], aliases: list, entries: list[dict] | None, data: dict) -> None:
+def _replace_all(store: NotesStore, notes: list[Note], aliases: list, entries: list[dict] | None,
+                 links: list[dict], data: dict) -> None:
     conn = store.conn
     with conn:
-        for table in ("note_tags", "entry_tags", "tag_aliases", "tags", "notes", "notes_fts", "pieces", "sections",
-                      "entry_aliases", "entries", "entries_fts", "sections_fts", "research", "headings"):
+        for table in ("note_tags", "entry_tags", "tag_aliases", "tags", "notes", "notes_fts", "section_links",
+                      "book_links", "sections", "entry_aliases", "entries", "entries_fts", "sections_fts", "research",
+                      "headings"):
             conn.execute(f"DELETE FROM {table}")
+        for link in links:
+            conn.execute(
+                "INSERT INTO book_links (id, path, seq, label, book_title, href, topic, source_missing, created)"
+                " VALUES (:id, :path, :seq, :label, :book_title, :href, :topic, :missing, :created)", link)
         for note in notes:
             cur = conn.execute(
                 "INSERT INTO notes (id, source_type, title, quote, body, topic, path, seq, label, book_title, href,"
@@ -328,9 +350,9 @@ def _replace_all(store: NotesStore, notes: list[Note], aliases: list, entries: l
         for note in notes:
             store._reindex(note.id)
 
-        if entries is None:  # a version 1 backup: its notes become entries
+        if entries is None:  # a version 1 backup: its notes become entries, in their notes' topics
             store._convert_notes()
-            rebuild_heading_lists(store, store.seed_headings, set_topics=True)
+            rebuild_heading_lists(store, store.seed_headings, set_topics=False)
             return
         for e in entries:
             entry_id = conn.execute(
@@ -340,15 +362,22 @@ def _replace_all(store: NotesStore, notes: list[Note], aliases: list, entries: l
                 conn.execute("INSERT INTO entry_aliases (entry_id, alias) VALUES (?, ?)", (entry_id, alias))
             store._set_entry_tags(entry_id, e["tags"])
             for section in e["sections"]:
-                section_id = conn.execute("INSERT INTO sections (entry_id, heading) VALUES (?, ?)",
-                                          (entry_id, section["heading"])).lastrowid
-                for position, p in enumerate(section["pieces"]):
-                    conn.execute(
-                        "INSERT INTO pieces (id, section_id, position, body, source_type, topic, path, seq, label,"
-                        " book_title, href, source_ref, source_url, source_missing, created, updated)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (p.id, section_id, position, p.body, p.source_type, p.topic, p.path, p.seq, p.label,
-                         p.book_title, p.href, p.source_ref, p.source_url, int(p.source_missing), p.created, p.updated))
+                if "body" in section:
+                    body = section["body"]
+                else:  # a version 2 or 3 backup: its pieces become one text, with links to the books
+                    body = "\n\n".join(t for t in (store._sourced_text(p) for p in section["pieces"]) if t)
+                    _check_body(section["heading"], body)
+                existing = conn.execute("SELECT id, body FROM sections WHERE entry_id = ? AND heading = ?",
+                                        (entry_id, section["heading"])).fetchone()
+                if existing:  # the same sub-heading twice: one text
+                    body = "\n\n".join(t for t in (existing["body"], body) if t)
+                    conn.execute("UPDATE sections SET body = ? WHERE id = ?", (body, existing["id"]))
+                    section_id = existing["id"]
+                else:
+                    section_id = conn.execute("INSERT INTO sections (entry_id, heading, body) VALUES (?, ?, ?)",
+                                              (entry_id, section["heading"], body)).lastrowid
+                store._link_section(section_id, body)
+        store._drop_unused_links()
         _restore_heading_lists(store, data, entries)
         for e in entries:  # after all aliases, so tags' other names are in place
             store._reindex_entry(conn.execute("SELECT id FROM entries WHERE title = ?", (e["title"],)).fetchone()[0])

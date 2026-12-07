@@ -23,7 +23,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .db import check_fts5
-from .entries import EntriesMixin, migrate_to_entries, migrate_to_heading_list, migrate_to_topic_headings
+from .entries import (EntriesMixin, migrate_to_entries, migrate_to_heading_list, migrate_to_one_page,
+                      migrate_to_topic_headings)
 from .research import RESEARCH_SCHEMA, ResearchMixin
 from .search import QueryError, prepare_query
 
@@ -103,6 +104,9 @@ _MIGRATIONS = [
     RESEARCH_SCHEMA,
     # 6: a topic on each entry, and a list of sub-headings per topic. See entries.py.
     migrate_to_topic_headings,
+    # 7: each entry is one page: one text per sub-heading, with links to the book pages text
+    # was saved from, in place of pieces. See entries.py.
+    migrate_to_one_page,
 ]
 
 # bm25 weights for title, quote, body, source_ref, tags.
@@ -464,11 +468,11 @@ class NotesStore(EntriesMixin, ResearchMixin):
     # --- keeping book notes attached to their books (called by the indexer) ---
 
     def move_book(self, old_path: str, new_path: str, topic: str, book_title: str) -> int:
-        """A book was moved or renamed: its notes, pieces and research records follow it.
-        Returns how many notes moved."""
+        """A book was moved or renamed: its notes, links to it in entries and research records
+        follow it. Returns how many notes moved."""
         with self.conn:
             # Not a change to the notes themselves, so `updated` stays as it was.
-            self._move_book_pieces(old_path, new_path, topic, book_title)
+            self._move_book_links(old_path, new_path, topic, book_title)
             self._move_book_research(old_path, new_path, topic, book_title)
             return self.conn.execute(
                 "UPDATE notes SET path = ?, topic = ?, book_title = ?, source_missing = 0"
@@ -482,7 +486,7 @@ class NotesStore(EntriesMixin, ResearchMixin):
         left as they are. Returns how many notes are now missing their book."""
         roots = [Path(r) for r in unavailable_roots]
         paths = [r[0] for r in self.conn.execute(
-            "SELECT path FROM notes WHERE source_type = 'book' UNION SELECT path FROM pieces WHERE source_type = 'book'"
+            "SELECT path FROM notes WHERE source_type = 'book' UNION SELECT path FROM book_links"
             " UNION SELECT path FROM research"
         )]
         with self.conn:
@@ -493,11 +497,9 @@ class NotesStore(EntriesMixin, ResearchMixin):
                     continue
                 else:
                     missing = 1
-                for table in ("notes", "pieces"):
-                    self.conn.execute(
-                        f"UPDATE {table} SET source_missing = ? WHERE source_type = 'book' AND path = ?",
-                        (missing, path),
-                    )
+                self.conn.execute(
+                    "UPDATE notes SET source_missing = ? WHERE source_type = 'book' AND path = ?", (missing, path))
+                self.conn.execute("UPDATE book_links SET source_missing = ? WHERE path = ?", (missing, path))
                 self.conn.execute("UPDATE research SET source_missing = ? WHERE path = ?", (missing, path))
         return self.missing_count()
 

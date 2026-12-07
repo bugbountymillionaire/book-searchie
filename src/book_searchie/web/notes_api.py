@@ -85,7 +85,7 @@ def book_source(db: Database, config: Config, file_id: int, seq: int) -> dict:
 
 
 def file_ids(db: Database, notes) -> dict[str, int]:
-    """Index ids of the books that book notes or pieces came from, by path, to link to the viewer."""
+    """Index ids of the books that book notes or book links point to, by path, to link to the viewer."""
     paths = {n.path for n in notes if n.path and not n.source_missing}
     if not paths:
         return {}

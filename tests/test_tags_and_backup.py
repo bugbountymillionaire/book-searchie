@@ -161,7 +161,7 @@ def test_export_json_has_everything(store, db, config):
     run_index(config, db)
     culpeper = sample(store, db)
     data = export_json(store)
-    assert (data["format"], data["version"]) == ("book-searchie-notes", 3)
+    assert (data["format"], data["version"]) == ("book-searchie-notes", 4)
     lists = {g["topic"]: g["names"] for g in data["headings"]}
     assert list(lists) == ["Gardening", "Herbalism", "Woodwork", ""]
     assert lists["Herbalism"][:2] == ["Tea", "Description"] and "Soup" in lists["Herbalism"]
@@ -169,15 +169,16 @@ def test_export_json_has_everything(store, db, config):
     by_title = {e["title"]: e for e in data["entries"]}
     assert [e["topic"] for e in by_title.values()] == ["Herbalism", "Herbalism", ""]
     assert list(by_title) == ["Black cohosh", "Nettle", "Untagged thought"]
-    [book] = by_title["Black cohosh"]["sections"][0]["pieces"]
-    assert book["source"] == {"path": culpeper, "seq": 1, "label": "2", "book_title": "Culpeper", "href": None,
-                              "missing": False}
-    assert book["source_type"] == "book" and book["topic"] == "Herbalism"
+    [link] = data["book_links"]
+    assert link == {"id": link["id"], "path": culpeper, "seq": 1, "label": "2", "book_title": "Culpeper", "href": None,
+                    "topic": "Herbalism", "missing": False, "created": link["created"]}
+    assert by_title["Black cohosh"]["sections"] == [
+        {"heading": "Description", "body": f"[The](book:{link['id']}) root of black cohosh\nis bitter."}]
     nettle = by_title["Nettle"]
     assert (nettle["aliases"], nettle["tags"]) == (["Urtica dioica"], ["Food", "Hay fever"])
-    assert [s["heading"] for s in nettle["sections"]] == ["Tea", "Soup"]  # the list's order
-    assert nettle["sections"][1]["pieces"][0]["source"] == {"ref": "Walk", "url": "https://example.org/walk"}
-    assert "source" not in nettle["sections"][0]["pieces"][0]
+    assert nettle["sections"] == [  # in the list's order
+        {"heading": "Tea", "body": "My own way: steep for ten minutes."},
+        {"heading": "Soup", "body": "- [gloves](https://example.org/walk)\n- scissors (Walk)"}]
     assert {"kind": "tag", "tag": "Hay fever", "alias": "Allergic rhinitis"} in data["aliases"]
     assert data["research"] == [{"term": "nettle", "path": culpeper, "book_title": "Culpeper", "topic": "Herbalism",
                                  "done": data["research"][0]["done"], "missing": False}]
@@ -190,18 +191,36 @@ def test_markdown_per_entry(store, db, config):
     files = export_markdown_per_entry(store)
     assert sorted(files) == ["Black cohosh.md", "Nettle.md", "Tea_tisane_ _hot_.md", "Untagged thought.md"]
     assert files["Nettle.md"] == (
-        "# Nettle\n\nAlso called: Urtica dioica\n\nTags: Food, Hay fever\n\n"
+        "# Nettle\n\nTopic: Herbalism\n\nAlso called: Urtica dioica\n\nTags: Food, Hay fever\n\n"
         "## Tea\n\nMy own way: steep for ten minutes.\n\n"
-        "## Soup\n\n*Source: [Walk](https://example.org/walk)*\n\n- gloves\n- scissors\n")
+        "## Soup\n\n- [gloves](https://example.org/walk)\n- scissors (Walk)\n")
     assert files["Black cohosh.md"] == (
-        "# Black cohosh\n\n## Description\n\n"
+        "# Black cohosh\n\nTopic: Herbalism\n\n## Description\n\n"
         "*From Culpeper, p. 2: book text, to rewrite in your own words before publishing.*\n\n"
         "The root of black cohosh\nis bitter.\n")
     left_out = export_markdown_per_entry(store, "omit")
-    assert left_out["Black cohosh.md"] == "# Black cohosh\n\n*1 piece of book text left out.*\n"
+    assert left_out["Black cohosh.md"] == "# Black cohosh\n\nTopic: Herbalism\n\n*1 paragraph of book text left out.*\n"
+    assert files["Untagged thought.md"].startswith("# Untagged thought\n\n## ")  # no topic: no line
     assert left_out["Nettle.md"] == files["Nettle.md"]
     with pytest.raises(ValueError):
         export_markdown_per_entry(store, "keep")
+
+
+def test_markdown_marks_each_paragraph_of_book_text(store, db, config):
+    run_index(config, db)
+    culpeper = sample(store, db)
+    entry = store.find_entry("Black cohosh")
+    (link_id,) = entry.links
+    store.add_text("Black cohosh", "# Description\nRewritten in my own words.")
+    store.add_text("Black cohosh", "# Description\nFrom page 3.", Piece(body="", path=culpeper, seq=2, label="3", book_title="Culpeper"))
+    files = export_markdown_per_entry(store)
+    assert files["Black cohosh.md"].split("## Description\n\n")[1] == (
+        "*From Culpeper, p. 2: book text, to rewrite in your own words before publishing.*\n\n"
+        "The root of black cohosh\nis bitter.\n\nRewritten in my own words.\n\n"
+        "*From Culpeper, p. 3: book text, to rewrite in your own words before publishing.*\n\nFrom page 3.\n")
+    left_out = export_markdown_per_entry(store, "omit")["Black cohosh.md"]
+    assert left_out.endswith("## Description\n\nRewritten in my own words.\n\n*2 paragraphs of book text left out.*\n")
+    assert "book:" not in files["Black cohosh.md"] and link_id
 
 
 def test_file_names_that_clash_are_numbered(store):
@@ -214,9 +233,8 @@ def test_file_names_that_clash_are_numbered(store):
 
 
 def entries_of(store):
-    return [(e.id, e.title, e.topic, e.aliases, e.tags, e.created, e.updated,
-             [(s.heading, [(p.id, p.body, p.source_type, p.path, p.seq, p.source_url, p.created) for p in s.pieces])
-              for s in e.sections]) for e in store.all_entries()]
+    return [(e.id, e.title, e.topic, e.aliases, e.tags, e.created, e.updated, [(s.heading, s.body) for s in e.sections],
+             sorted(e.links.values(), key=lambda link: link.id)) for e in store.all_entries()]
 
 
 def test_restore_round_trip(store, db, config, tmp_path):
@@ -236,8 +254,11 @@ def test_restore_round_trip(store, db, config, tmp_path):
         assert [h.entry.title for h in found] == ["Nettle"]
         assert [h.entry.title for h in fresh.search_entries("rhinitis")[0]] == ["Nettle"]  # tags' other names
         assert [h.entry.title for h in fresh.search_entries("bitter")[0]] == ["Black cohosh"]
-        piece, _ = fresh.add_text("Nettle", "More.")
-        assert piece[0].id == max(p[0] for e in before for s in e[7] for p in s[1]) + 1
+        # The page text links to the same books, and a new link doesn't reuse an id.
+        (link,) = fresh.find_entry("Black cohosh").links.values()
+        assert (link.path, link.seq, link.description) == (culpeper, 1, "Culpeper, p. 2")
+        fresh.add_text("Nettle", "More.", Piece(body="", path=culpeper, seq=4))
+        assert max(fresh.find_entry("Nettle").links) == link.id + 1
 
 
 def test_restore_a_version_1_backup_makes_entries(store, tmp_path):
@@ -248,7 +269,7 @@ def test_restore_a_version_1_backup_makes_entries(store, tmp_path):
         assert restore(fresh, data) == 1
         [entry] = fresh.all_entries()
         assert entry.title == "Nettle soup" and entry.sections[0].heading == "Notes"
-        assert "Pick the tops." in entry.sections[0].pieces[0].body
+        assert entry.sections[0].body == "Pick the tops."
         assert entry.topic == "Herbalism"  # from its text
         assert fresh.heading_topics() == ["Herbalism"] and fresh.headings_for("Herbalism") == ["Notes"]
 
@@ -269,6 +290,29 @@ def test_restore_a_version_2_backup_sorts_entries_into_topics(tmp_path):
         assert fresh.headings_for("Herbalism") == ["Description", "Tea", "Method"]
         assert fresh.headings_for("Survival") == ["Method"]
         assert fresh.headings_for("") == ["Thoughts"]
+        assert fresh.find_entry("Nettle").sections[0].body == "x"
+
+
+def test_restore_a_version_3_backup_turns_pieces_into_one_page(tmp_path):
+    book = {"path": "/lib/Herbalism/Lost Book.pdf", "seq": 63, "label": "64", "book_title": "Lost Book", "missing": True}
+    data = {"format": "book-searchie-notes", "version": 3,
+            "headings": [{"topic": "Herbalism", "names": ["Overview", "Tea"]}],
+            "entries": [{"id": 1, "title": "Fatty Liver", "topic": "Herbalism", "sections": [
+                {"heading": "Overview", "pieces": [
+                    {"id": 1, "body": "Chicory leaves.", "source_type": "book", "topic": "Herbalism", "source": book},
+                    {"id": 2, "body": "My note.", "source_type": "own"},
+                    {"id": 3, "body": "Seen on a walk.", "source_type": "other",
+                     "source": {"ref": "Walk", "url": "https://example.org/walk"}}]},
+                {"heading": "overview", "pieces": [{"id": 4, "body": "Same heading again.", "source_type": "own"}]}]}]}
+    with NotesStore.open(tmp_path / "v3.db") as fresh:
+        assert restore(fresh, data) == 1
+        entry = fresh.find_entry("Fatty Liver")
+        (link,) = entry.links.values()
+        assert (link.path, link.seq, link.source_missing, link.topic) == (book["path"], 63, True, "Herbalism")
+        assert [(s.heading, s.body) for s in entry.sections] == [("Overview", (
+            f"[Chicory](book:{link.id}) leaves.\n\nMy note.\n\n[Seen](https://example.org/walk) on a walk. (Walk)"
+            "\n\nSame heading again."))]
+        assert fresh.saved_from_page(book["path"], 63)[0].text == "Chicory leaves."
 
 
 def test_restore_refuses_a_kb_with_entries_unless_replacing(store, db, config):
@@ -285,6 +329,7 @@ def test_restore_refuses_a_kb_with_entries_unless_replacing(store, db, config):
 
 
 V2 = {"format": "book-searchie-notes", "version": 2}
+V4 = {"format": "book-searchie-notes", "version": 4}
 
 
 @pytest.mark.parametrize(
@@ -301,6 +346,13 @@ V2 = {"format": "book-searchie-notes", "version": 2}
         ({**V2, "entries": [{"title": "A", "sections": [{"heading": "Tea", "pieces": [
             {"body": "x", "source_type": "book"}]}]}]}, "doesn't match its type"),
         ({**V2, "entries": [{"id": 1, "title": "A"}, {"id": 1, "title": "B"}]}, "Nothing was changed"),
+        ({**V4, "entries": [{"title": "A", "sections": [{"heading": "Tea", "body": ["x"]}]}]},
+         "Entry 1 in the backup can't be restored"),
+        ({**V4, "entries": [{"title": "A", "sections": [{"heading": "Tea", "body": "x" * 200_001}]}]}, "too long"),
+        ({**V4, "book_links": [{"id": 1, "path": "/a.pdf", "seq": -1}]}, "Book link 1 in the backup can't be restored"),
+        ({**V4, "book_links": [{"id": "x", "path": "/a.pdf", "seq": 1}]}, "Book link 1 in the backup can't be restored"),
+        ({**V4, "book_links": [{"id": 1, "path": "/a.pdf", "seq": 1}, {"id": 1, "path": "/b.pdf", "seq": 1}]},
+         "Nothing was changed"),
     ],
 )
 def test_bad_backups(store, data, message):
@@ -323,7 +375,7 @@ def test_cli_export_and_import(store, db, config, tmp_path, capsys, monkeypatch)
     monkeypatch.delenv("BOOK_SEARCHIE_NOTES", raising=False)
 
     assert main(["--config", str(cfg), "notes", "export", str(tmp_path / "b.json")]) == 0
-    assert json.loads((tmp_path / "b.json").read_text(encoding="utf-8"))["version"] == 3
+    assert json.loads((tmp_path / "b.json").read_text(encoding="utf-8"))["version"] == 4
     assert main(["--config", str(cfg), "notes", "export", "--format", "md", str(tmp_path / "md")]) == 0
     assert "*From Culpeper" in (tmp_path / "md" / "Black cohosh.md").read_text(encoding="utf-8")
     assert main(["--config", str(cfg), "notes", "export", "-f", "md", "--book-text", "omit", str(tmp_path / "md2")]) == 0
@@ -361,7 +413,7 @@ def test_tags_page(client, store, db):
     assert "&#34;allergic rhinitis&#34;: &#34;Hay fever&#34;" in page  # for the merge warning
     nettle = store.find_entry("Nettle")
     assert f'<a class="tidy-name" href="/kb/entry/{nettle.id}">Nettle</a>' in page
-    assert "&#34;urtica dioica&#34;: &#34;Nettle&#34;" in page and "2 pieces" in page
+    assert "&#34;urtica dioica&#34;: &#34;Nettle&#34;" in page and "2 sub-headings" in page
     fid = db.conn.execute("SELECT id FROM files WHERE path = ?", (culpeper,)).fetchone()[0]
     assert '<a class="tidy-name" href="/?q=nettle">“nettle”</a>' in page
     assert f'<a href="/book/{fid}?q=nettle">Culpeper</a>' in page and "book missing" not in page
@@ -405,7 +457,7 @@ def test_export_downloads(client, store, db):
     res = client.get("/kb/export", params={"format": "json"})
     assert res.headers["content-type"] == "application/json"
     assert 'attachment; filename="book-searchie-kb-' in res.headers["content-disposition"]
-    assert res.json()["version"] == 3
+    assert res.json()["version"] == 4
     res = client.get("/kb/export", params={"format": "md"})
     assert res.headers["content-type"] == "application/zip"
     with zipfile.ZipFile(io.BytesIO(res.content)) as zf:

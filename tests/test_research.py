@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from book_searchie.entries import ENTRIES_SCHEMA
 from book_searchie.indexer import run_index
 from book_searchie.notes import NotesStore
 from book_searchie.research import ResearchInvalid, research_term
@@ -68,14 +69,18 @@ def test_upgrading_keeps_a_v4_file(tmp_path):
     path = tmp_path / "notes.db"
     with NotesStore.open(path) as s:
         s.add_text("Nettle", "# Description\nStings.")
-        # Back to version 4: no research, no topics, and one list of sub-headings.
+        # Back to version 4: text in pieces, no research, no topics, and one list of sub-headings.
+        pieces = next(x for x in ENTRIES_SCHEMA if x.startswith("CREATE TABLE pieces"))
         s.conn.executescript(
-            "DROP TABLE research; ALTER TABLE entries DROP COLUMN topic; DROP TABLE headings;"
+            f"DROP TABLE section_links; DROP TABLE book_links; ALTER TABLE sections DROP COLUMN body; {pieces};"
+            " INSERT INTO pieces (section_id, position, body, source_type, created, updated)"
+            " SELECT id, 0, 'Stings.', 'own', 'then', 'then' FROM sections;"
+            " DROP TABLE research; ALTER TABLE entries DROP COLUMN topic; DROP TABLE headings;"
             " CREATE TABLE headings (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,"
             " position INTEGER NOT NULL); INSERT INTO headings (name, position) VALUES ('Description', 0);"
             " PRAGMA user_version = 4;")
     with NotesStore.open(path) as s:
-        assert s.find_entry("Nettle") is not None
+        assert s.find_entry("Nettle").sections[0].body == "Stings."
         s.set_researched("nettle", BOOK, True)
         assert s.is_researched("nettle", BOOK)
     assert (tmp_path / "notes.db.v4.bak").exists()

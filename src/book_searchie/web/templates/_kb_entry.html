@@ -1,11 +1,12 @@
-{# The open KB entry: title, other names, tags, and its sub-headings, each folding open and shut.
-   kb_entries.js does the editing. #}
+{# The open KB entry: title, other names, tags, and its page: each sub-heading with its text.
+   Edit page edits the whole page as one text; kb_entries.js does the editing. #}
 {% if current %}
 {% set e = current.entry %}
 <article class="kb-entry" id="kb-entry" data-entry-id="{{ e.id }}" data-title="{{ e.title }}" data-topic="{{ e.topic }}" data-q="{{ kb_q }}">
   <header class="kb-entry-head">
     <h1>{{ e.title }}</h1>
     <div class="kb-entry-actions">
+      <button type="button" class="btn" data-act="edit-page" title="Edit the whole page (e)">Edit page</button>
       <button type="button" class="btn subtle" data-act="rename" title="Rename; renaming to another entry's title merges the two">Rename</button>
       <button type="button" class="btn subtle danger" data-act="delete-entry">Delete</button>
     </div>
@@ -28,60 +29,39 @@
       {% for t in e.tags %}<span class="kb-name tag-name"><a href="/kb?{{ {'tag': t}|urlencode }}">{{ t }}</a><button type="button" class="kb-x" data-act="remove-tag" data-tag="{{ t }}" aria-label="Remove the tag {{ t }}" title="Remove">×</button></span>{% endfor %}
       {% if not e.tags %}<span class="dim">none</span>{% endif %}
       <button type="button" class="link-button small" data-act="add-tag">+ tag</button>
-      {% if ai_enabled and current.sections %}<button type="button" class="link-button small" data-act="suggest-tags" title="Ask your local AI model for tags that fit this entry's text">Suggest tags</button>{% endif %}
+      {% if ai_enabled and current.has_text %}<button type="button" class="link-button small" data-act="suggest-tags" title="Ask your local AI model for tags that fit this entry's text">Suggest tags</button>{% endif %}
     </p>
     <p class="kb-suggested" id="kb-suggested" hidden></p>
   </div>
 
-  {% if not current.sections %}
-  <p class="notice">No text in {{ e.title }} yet. Add some below, or from a book with <em>Save to KB</em>.</p>
-  {% endif %}
-
-  {% for s in current.sections %}
-  <details class="kb-section" id="{{ s.id }}" data-heading="{{ s.heading }}"{% if loop.first %} open{% endif %}>
-    <summary><h2>{{ s.heading }}</h2> <span class="dim small">{{ s.pieces|length }} piece{{ 's' if s.pieces|length != 1 }}</span></summary>
-    <div class="kb-pieces">
-      {% for p in s.pieces %}
-      <div class="kb-piece" id="piece-{{ p.id }}" data-piece-id="{{ p.id }}" data-heading="{{ s.heading }}" data-body="{{ p.body }}">
-        <div class="kb-piece-body">{{ p.html }}</div>
-        <div class="kb-piece-actions">
-          <button type="button" class="link-button" data-act="edit">Edit</button>
-          {% if not loop.first %}<button type="button" class="link-button" data-act="position" data-position="{{ loop.index0 - 1 }}" title="Move up" aria-label="Move up">↑</button>{% endif %}
-          {% if not loop.last %}<button type="button" class="link-button" data-act="position" data-position="{{ loop.index0 + 1 }}" title="Move down" aria-label="Move down">↓</button>{% endif %}
-          <button type="button" class="link-button" data-act="move" title="Move to another entry">Move to…</button>
-          {% if p.book_url %}<a class="link-button" href="{{ p.book_url }}" title="Open the page this came from">Book ↗</a>{% endif %}
-          <button type="button" class="link-button danger" data-act="delete">Delete</button>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-    <button type="button" class="link-button small kb-add-here" data-act="add" data-heading="{{ s.heading }}">+ Add text under {{ s.heading }}</button>
-  </details>
-  {% endfor %}
-
-  <div class="kb-add-new">
-    <button type="button" class="btn" data-act="add" data-heading="">+ Add text</button>
+  <div class="kb-page" id="kb-page">
+    {% if not current.has_text %}
+    <p class="notice">No text in {{ e.title }} yet. Write it with <em>Edit page</em>, or save some from a book with <em>Save to KB</em>.</p>
+    {% endif %}
+    {% for s in current.sections %}
+    <section class="kb-section" id="{{ s.id }}" data-heading="{{ s.heading }}">
+      <h2>{{ s.heading }}</h2>
+      {% if s.body.strip() %}<div class="kb-section-text">{{ s.html }}</div>{% endif %}
+    </section>
+    {% endfor %}
   </div>
 </article>
 
-<template id="kb-editor-template">
-  <form class="kb-editor" autocomplete="off">
+<template id="kb-page-editor">
+  <form class="kb-editor kb-page-editor" autocomplete="off">
     <div class="kb-text-wrap">
-      <textarea class="kb-editor-text" rows="7" aria-label="Text" spellcheck="true"
-                placeholder="Your text. Start a line with # for a sub-heading."></textarea>
+      <textarea class="kb-editor-text" aria-label="{{ e.title }}: the whole page" spellcheck="true"
+                placeholder="# Overview&#10;Your text…&#10;&#10;# Tea&#10;…">{{ current.text }}</textarea>
       <div class="kb-ghost" aria-hidden="true"></div>
       <ul class="kb-heading-menu" role="listbox" aria-label="Sub-headings" hidden></ul>
     </div>
-    <details class="kb-editor-source">
-      <summary>Where it's from <span class="dim">(optional)</span></summary>
-      <input name="source_ref" maxlength="500" placeholder="e.g. a course, a website, a person" aria-label="Where it's from">
-      <input name="source_url" maxlength="500" placeholder="https://… (optional)" aria-label="Link">
-    </details>
+    <p class="dim small kb-text-help">Start a line with <kbd>#</kbd> for a sub-heading. A word linked to a book shows as
+      <code>[Chicory](book:3)</code>: keep the brackets to keep the link, or delete them to drop it.</p>
     <p class="kb-status" role="status"></p>
     <div class="kb-actions">
       <button type="submit" class="primary">Save</button>
       <button type="button" data-act="cancel">Cancel</button>
-      <span class="dim small kb-hint">Ctrl+Enter · <kbd>#</kbd> for a sub-heading</span>
+      <span class="dim small kb-hint">Ctrl+Enter to save · Esc to cancel</span>
     </div>
   </form>
 </template>

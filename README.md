@@ -13,7 +13,7 @@
 - **See the source.** Click a result to open the actual page:
   - **PDF:** the page is shown as an image with your search terms highlighted.
   - **EPUB:** the chapter is shown, scrolled to the match, with the terms highlighted.
-- **Build a KB as you read.** Save text from the page you're reading into an entry (*Nettle*, say) under a sub-heading (*Harvesting*, *Tea*...), along with your own words and things you learned elsewhere. Search it along with your books, or on its own, and mark books as researched for a search so you know where you've been.
+- **Build a KB as you read.** Save text from the page you're reading into an entry (*Nettle*, say) under a sub-heading (*Harvesting*, *Tea*...), along with your own words and things you learned elsewhere. Each topic has its own sub-headings. Search it along with your books, or on its own, and mark books as researched for a search so you know where you've been.
 - **Use proper search syntax.** It supports phrases (`"black cohosh"`), `AND` / `OR` / `NOT`, prefix matching (`echinac*`), and results ranked by relevance.
 - **Private by design.** It runs on your own computer and only answers requests from it. *(Hosting it on a home server for every device in the house may come later, on request.)*
 - **Cross-platform.** It runs natively on Windows, macOS and Linux. No WSL needed.
@@ -44,7 +44,11 @@
 
 **The KB** lists your entries on the left; each entry shows its text under its sub-headings. Search results show matching entries above the books.
 
-![The Nettle entry with other names, tags and its text under Description, Harvesting, Tea and Poultice](docs/screenshots/kb.png)
+![The Nettle entry in the Herbalism topic, with other names, tags and its text under Description, Harvesting, Tea and Poultice](docs/screenshots/kb.png)
+
+**Sub-headings** belong to a topic: Herbalism's start with *Description* and *Identification*, Woodwork's are *Uses* and *Sharpening*. Every entry in a topic shows its sub-headings in that topic's order.
+
+![Herbalism's sub-headings in order, with a button for each topic above them](docs/screenshots/sub-headings.png)
 
 ## How your library is organised
 
@@ -125,23 +129,32 @@ Indexing can be interrupted with Ctrl+C at any time. Books finished so far are k
 
 ### The KB
 
-The KB (knowledge base) is where you gather what you learn, one **entry** per subject: a plant, a job, a tool. An
-entry's text is grouped under **sub-headings** such as *Description*, *Harvesting* or *Cautions*, and can come from
-three places:
+The KB (knowledge base) is where you gather what you learn, one **entry** per subject: a plant, a job, a tool. Each
+entry is one page, with its text under **sub-headings** such as *Description*, *Harvesting* or *Cautions*. The text
+can come from three places:
 
 - **Books:** in the viewer, press *Save to KB* (or `s`), and *Add selected text* to bring in the words you've
-  selected. Text saved from a book remembers its page or chapter, so you can go back to it, and follows the book if
-  you move or rename it.
-- **Your own words**, typed in the same panel or added on the entry's page.
-- **Other sources**, such as a course, a website or a conversation, with the source and an optional link.
+  selected. The text goes at the end of its sub-heading, with its first word linked to the page or chapter it came
+  from, so you can go back to it. The link follows the book if you move or rename it.
+- **Your own words**, typed in the same panel, or written on the entry's page with *Edit page*.
+- **Other sources**, such as a course, a website or a conversation: write them in, with a link if you like
+  (`[words](https://...)`).
 
-**Sub-headings:** start a line with `#` and pick a sub-heading from the list, or type the start of one and press
-`Tab` to complete it. Text before the first `#` goes under the first sub-heading on the list (*Description* to
-start with). New sub-headings are added to the list, and *Sub-headings* on the KB page puts them in order (every
-entry shows them in that order), renames or merges them.
+**Topics:** every entry is in a topic, and each topic has its own list of sub-headings, so *Herbalism* can have
+*Tea* and *Tincture* while *Survival* has *Method* and *Kit*. An entry made from a book goes in the book's topic; one
+made with *New entry* goes in the topic you choose. You can change an entry's topic on its page.
 
-**The KB page** lists your entries on the left; type to filter them. Each entry shows its text under its
-sub-headings, where each piece can be edited, moved to another sub-heading or entry, or deleted.
+**Sub-headings:** start a line with `#` and pick a sub-heading from the entry's topic's list, or type the start of
+one and press `Tab` to complete it. Text before the first `#` goes under the first sub-heading on the list. A new
+topic has no sub-headings, so its first text needs a `#` line (`# Overview`, say); that sub-heading becomes the
+first on its list. New sub-headings are added to the end of the list, and *Sub-headings* on the KB page puts each
+topic's list in order (every entry in the topic shows them in that order), renames or merges them.
+
+**The KB page** lists your entries on the left; type to filter them. Each entry shows its topic, then its
+sub-headings with their text, as one page. *Edit page* (or `e`) opens the whole page as one text, with a `#` line for
+each sub-heading, so you can rewrite, rearrange and tidy it in one go; `Ctrl+Enter` saves. While you edit, a word
+linked to a book shows as `[Chicory](book:3)`: keep the brackets to keep the link, or delete them to drop it. In the
+viewer, *Save to KB* lists what you've already saved from the page you're on, with a link to it in its entry.
 
 **Tags and other names:** give an entry tags (*Joint pain*, *Spring greens*) and other names (*Urtica dioica*).
 Searching for another name finds the entry. On *Tags and backup* you can rename or merge tags, give a tag other
@@ -177,9 +190,6 @@ path = "book-searchie.db"         # SQLite index file
 
 [notes]
 path = "book-searchie-notes.db"   # your KB: your own work, so back this file up
-# Sub-headings for KB entries, in the order they're shown. The first is used when you don't
-# pick one, and you can always type a new one.
-headings = ["Description", "Identification", "Harvesting", "Tea", "Tincture", "Poultice", "Infused oil", "Cautions"]
 
 [ai]                              # optional tag suggestions from a local AI model
 enabled = false
@@ -212,11 +222,12 @@ The search index can always be rebuilt from your books, but your KB is your own 
 own file, `book-searchie-notes.db` by default, which you should include in your backups. You can also download a
 backup from the KB's *Tags and backup* page, or run `book-searchie notes export backup.json`; restore it with
 `book-searchie notes import backup.json`. When an update to Book-Searchie changes how the KB is stored, a copy of
-the file is saved first, next to it (e.g. `book-searchie-notes.db.v4.bak`).
+the file is saved first, next to it (e.g. `book-searchie-notes.db.v6.bak`).
 
-Markdown exports (`--format md`, or a zip from *Tags and backup*) write one file per entry, with its sub-headings
-as headings, for reading in other apps such as Obsidian. Text saved from a book is marked as such, so you can tell
-it from your own words; or leave it out (`--book-text omit`) for a copy you could publish. Markdown can't be
+Markdown exports (`--format md`, or a zip from *Tags and backup*) write one file per entry, with its topic, and its
+sub-headings as headings in the topic's order, for reading in other apps such as Obsidian. A paragraph with a link to
+a book is marked as book text, so you can tell it from your own words; or leave those out (`--book-text omit`) for a
+copy you could publish. Markdown can't be
 imported back: keep a JSON backup too.
 
 ### AI tag suggestions (optional)
@@ -416,7 +427,7 @@ It takes roughly 1–3 seconds per page. Ctrl+C stops at any point: finished boo
 
 ### KB: what you learn
 - [x] KB store in its own file, upgraded safely when it changes
-- [x] Entries with sub-headings, in one ordered list you can change
+- [x] Entries with sub-headings, in an ordered list per topic that you can change
 - [x] Save to KB from the viewer, with `#` for sub-headings
 - [x] Text from books that follows its book when it's moved or renamed
 - [x] KB page: entries beside their text, sub-headings, tags and other names

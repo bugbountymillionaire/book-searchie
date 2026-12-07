@@ -45,7 +45,7 @@
     <li data-entry-id="{{ e.id }}" data-name="{{ e.title }}">
       <div class="tidy-row">
         <a class="tidy-name" href="/kb/entry/{{ e.id }}">{{ e.title }}</a>
-        <span class="dim">{{ e.pieces }} piece{{ 's' if e.pieces != 1 }}</span>
+        <span class="dim">{{ e.headings|length }} sub-heading{{ 's' if e.headings|length != 1 }}</span>
         {% for a in e.aliases %}<span class="alias">{{ a }} <button type="button" class="remove-alias" data-alias="{{ a }}" title="Remove &quot;{{ a }}&quot;" aria-label="Remove the other name {{ a }}">×</button></span>{% endfor %}
       </div>
       <details class="tidy-edit">

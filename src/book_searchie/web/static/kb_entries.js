@@ -1,12 +1,11 @@
-// The KB page: filter the titles on the left, open an entry's sub-headings, and add, edit,
-// reorder, move and delete text in the open entry. After a change, the two columns are
-// fetched again from the server (?part=entry / ?part=list) and swapped in.
+// The KB page: filter the titles on the left, and edit the open entry: its whole page as one
+// text (Edit page), its title, other names, tags and topic. After a change, the two columns
+// are fetched again from the server (?part=entry / ?part=list) and swapped in.
 (function () {
   const $ = (id) => document.getElementById(id);
   const HEADERS = { "Content-Type": "application/json", "X-Book-Searchie": "1" };
   const el = (tag, props) => Object.assign(document.createElement(tag), props);
   let headings = []; // the open entry's topic's sub-headings, for typing them after #
-  let editors = 0;
 
   async function call(url, options) {
     let res;
@@ -100,9 +99,6 @@
     return `${location.pathname}?${params}`;
   }
   async function refresh() {
-    const entry = $("kb-entry");
-    const open = new Set(Array.from(entry.querySelectorAll(".kb-section[open]")).map((d) => d.id));
-    const counts = new Map(Array.from(entry.querySelectorAll(".kb-section")).map((d) => [d.id, d.querySelectorAll(".kb-piece").length]));
     const [main, list] = await Promise.all(
       ["entry", "list"].map(async (part) => {
         const res = await fetch(partUrl(part));
@@ -116,11 +112,6 @@
     const wasOpen = side.open;
     side.outerHTML = list;
     $("kb-side").open = wasOpen;
-    // Keep the same sub-headings open as before, and open any that are new or have more
-    // or less text in them, so you can see where it went.
-    $("kb-main").querySelectorAll(".kb-section").forEach((d) => {
-      d.open = open.has(d.id) || counts.get(d.id) !== d.querySelectorAll(".kb-piece").length;
-    });
     wireList();
     markSearchWords();
     showSuggestions();
@@ -136,55 +127,65 @@
     }
   }
 
-  // --- Editing text ------------------------------------------------------------------
-  // One editor at a time: the text box with # sub-headings, Save and Cancel.
+  // --- Editing the page -------------------------------------------------------------
+  // Edit page swaps the page for one text box holding all of it, with # lines for the
+  // sub-headings; Save replaces the page with it.
+  const editorBox = () => document.querySelector("#kb-main .kb-page-editor textarea");
+  const unsaved = () => { const box = editorBox(); return box && box.value !== box.defaultValue; };
+
   function closeEditor() {
-    const form = document.querySelector("#kb-main .kb-editor");
+    const form = document.querySelector("#kb-main .kb-page-editor");
     if (!form) return true;
-    const box = form.querySelector("textarea");
-    if (box.value !== box.defaultValue && !confirm("Discard the text you're writing?")) return false;
-    const piece = form.closest(".kb-piece");
-    if (piece) piece.classList.remove("editing");
+    if (unsaved() && !confirm("Discard your changes to this page?")) return false;
     form.remove();
+    $("kb-page").hidden = false;
+    $("kb-entry").classList.remove("editing");
     return true;
   }
 
-  function openEditor(place, initial, withSource, save) {
-    if (!closeEditor()) return;
-    const form = $("kb-editor-template").content.firstElementChild.cloneNode(true);
+  function fit(box) {
+    // Grow with the text, so the whole page can be read while editing.
+    box.style.height = "auto";
+    box.style.height = Math.max(box.scrollHeight + 4, 240) + "px";
+  }
+
+  function editPage() {
+    const page = $("kb-page");
+    if (!page || document.querySelector("#kb-main .kb-page-editor")) return;
+    const form = $("kb-page-editor").content.firstElementChild.cloneNode(true);
     const box = form.querySelector("textarea");
-    box.value = box.defaultValue = initial;
-    const menu = form.querySelector(".kb-heading-menu");
-    menu.id = `kb-editor-menu-${++editors}`;
-    KbHeadingText(box, form.querySelector(".kb-ghost"), menu, () => headings);
-    if (!headings.length) {
-      // The entry's topic has no sub-headings yet: the text has to start one.
-      const topic = entryTopic();
-      box.placeholder = `${topic ? topic + " has" : "Entries with no topic have"} no sub-headings yet. Start with a # line for one, e.g. # Overview.`;
-    }
-    if (!withSource) form.querySelector(".kb-editor-source").remove();
+    box.defaultValue = box.value; // what's saved, to tell whether anything has changed
     const status = form.querySelector(".kb-status");
+    const helper = KbHeadingText(box, form.querySelector(".kb-ghost"), form.querySelector(".kb-heading-menu"), () => headings);
+    // Start at the sub-heading in view, or at the end for an empty page.
+    const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    let at = box.value.length;
+    if (target && target.dataset.heading) {
+      const m = new RegExp(`^#+[ \\t]*${target.dataset.heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*$`, "im").exec(box.value);
+      if (m) at = m.index + m[0].length + 1;
+    }
+    if (!box.value.trim() && !headings.length) {
+      const topic = entryTopic();
+      status.textContent = `${topic ? topic + " has" : "Entries with no topic have"} no sub-headings yet. Start with a # line for one, e.g. # Overview.`;
+    }
 
     form.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         form.requestSubmit();
-      } else if (e.key === "Escape" && box.value === box.defaultValue) {
+      } else if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
         closeEditor();
       }
     });
+    box.addEventListener("input", () => fit(box));
     form.querySelector("[data-act=cancel]").addEventListener("click", () => closeEditor());
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!box.value.trim()) {
-        status.textContent = "There's no text to save.";
-        status.className = "kb-status error";
-        return;
-      }
       const button = form.querySelector("button[type=submit]");
       button.disabled = true;
       try {
-        await save(box.value, form);
+        await send("PUT", `/api/entries/${$("kb-entry").dataset.entryId}/text`, { text: box.value });
         box.defaultValue = box.value; // saved: nothing to lose
         await refresh();
       } catch (err) {
@@ -193,15 +194,26 @@
         button.disabled = false;
       }
     });
-    place(form);
-    box.focus();
-    box.setSelectionRange(box.value.length, box.value.length);
-    return form;
+
+    page.hidden = true;
+    page.after(form);
+    $("kb-entry").classList.add("editing");
+    fit(box);
+    box.focus({ preventScroll: true });
+    box.setSelectionRange(Math.min(at, box.value.length), Math.min(at, box.value.length));
+    form.scrollIntoView({ block: "nearest" });
+    helper.refresh();
   }
 
   window.addEventListener("beforeunload", (e) => {
-    const box = document.querySelector("#kb-main .kb-editor textarea");
-    if (box && box.value !== box.defaultValue) e.preventDefault();
+    if (unsaved()) e.preventDefault();
+  });
+  document.addEventListener("keydown", (e) => {
+    // e edits the page, as long as you're not typing somewhere.
+    if (e.key !== "e" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input, textarea, select, [contenteditable]")) return;
+    if (!$("kb-page") || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    editPage();
   });
 
   // --- Actions on the open entry ---------------------------------------------------------
@@ -211,11 +223,11 @@
     const entry = $("kb-entry");
     const entryId = entry.dataset.entryId;
     const title = entry.dataset.title;
-    const piece = button.closest(".kb-piece");
-    const pieceId = piece && piece.dataset.pieceId;
     const act = button.dataset.act;
 
-    if (act === "rename") {
+    if (act === "edit-page") {
+      editPage();
+    } else if (act === "rename") {
       const name = (prompt("Rename this entry. Using another entry's title (or other name) merges the two.", title) || "").trim();
       if (!name || name === title) return;
       send("POST", `/api/entries/${entryId}/rename`, { title: name })
@@ -262,34 +274,6 @@
         tags.splice(tags.indexOf(button.dataset.tag), 1);
       }
       change(() => send("PUT", `/api/entries/${entryId}/tags`, { tags }));
-    } else if (act === "add") {
-      const heading = button.dataset.heading;
-      const section = button.closest(".kb-section");
-      openEditor(
-        (form) => (section ? button.before(form) : button.closest(".kb-add-new").prepend(form)),
-        heading ? `# ${heading}\n` : "",
-        true,
-        (body, form) => send("POST", "/api/pieces", {
-          title, body,
-          source_ref: form.elements.source_ref.value, source_url: form.elements.source_url.value,
-        })
-      );
-    } else if (act === "edit") {
-      const form = openEditor(
-        (f) => piece.append(f),
-        `# ${piece.dataset.heading}\n${piece.dataset.body}`,
-        false,
-        (body) => send("PUT", `/api/pieces/${pieceId}`, { body })
-      );
-      if (form) piece.classList.add("editing");
-    } else if (act === "position") {
-      change(() => send("POST", `/api/pieces/${pieceId}/move`, { position: Number(button.dataset.position) }));
-    } else if (act === "move") {
-      const to = (prompt(`Move this text to which entry? It keeps its sub-heading (${piece.dataset.heading}).`) || "").trim();
-      if (to) change(() => send("POST", `/api/pieces/${pieceId}/move`, { title: to }));
-    } else if (act === "delete") {
-      if (!confirm(`Delete this text from ${title} › ${piece.dataset.heading}?`)) return;
-      change(() => send("DELETE", `/api/pieces/${pieceId}`));
     }
   });
 
@@ -350,10 +334,7 @@
   // --- Going to a sub-heading, and the searched-for words -------------------------------
   function openTarget() {
     const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-    if (!target) return;
-    const section = target.closest(".kb-section");
-    if (section) section.open = true;
-    target.scrollIntoView({ block: "start" });
+    if (target) target.scrollIntoView({ block: "start" });
   }
   window.addEventListener("hashchange", openTarget);
 
@@ -369,7 +350,7 @@
     if (!words.length) return;
     const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${words.join("|")})`, "giu");
     const walker = document.createTreeWalker(entry, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.parentElement.closest("button, template, .kb-editor, mark") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => (n.parentElement.closest("button, template, textarea, .kb-editor, mark") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     });
     const nodes = [];
     while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -387,10 +368,6 @@
       out.append(text.slice(at));
       node.replaceWith(out);
     }
-    // Open the sub-headings with a match in them.
-    entry.querySelectorAll(".kb-section").forEach((d) => {
-      if (d.querySelector(".kb-pieces mark")) d.open = true;
-    });
   }
 
   wireList();
