@@ -20,12 +20,16 @@ from .db import Database
 INSTALL_HELP = """\
 OCR needs the optional OCRmyPDF package plus the Tesseract OCR program.
 
-  1. In Book-Searchie's environment:  pip install "book-searchie[ocr]"
-     (from a source checkout:         pip install -e ".[ocr]")
-  2. Tesseract:
-     Windows:  winget install UB-Mannheim.TesseractOCR
-     macOS:    brew install tesseract
-     Linux:    sudo apt install tesseract-ocr   (or your distro's equivalent)
+  1. OCRmyPDF, in Book-Searchie's own environment:
+     installed with pipx:     pipx inject book-searchie ocrmypdf
+     in a copy of the repo:   pip install -e ".[ocr]"
+     (a system package, such as apt or pacman's ocrmypdf, isn't seen by Book-Searchie)
+  2. Tesseract, with English (or your books' languages):
+     Windows:        winget install UB-Mannheim.TesseractOCR
+     macOS:          brew install tesseract
+     Debian/Ubuntu:  sudo apt install tesseract-ocr
+     Arch:           sudo pacman -S tesseract tesseract-data-eng
+     Fedora:         sudo dnf install tesseract tesseract-langpack-eng
 """
 
 

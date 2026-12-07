@@ -78,7 +78,36 @@ If a folder has the same book in more than one format, such as `Raising Goats.pd
 
 ## Quick start
 
-Book-Searchie isn't on PyPI yet, so install it from a copy of this repo (see [Development](#development)). Then:
+### Installing
+
+Book-Searchie needs Python 3.11 or newer. It isn't on PyPI yet, so install it straight from GitHub with
+[pipx](https://pipx.pypa.io/), which gives it an environment of its own and puts the `book-searchie` command on your
+PATH:
+
+```bash
+# pipx itself, once:
+sudo pacman -S python-pipx      # Arch;  Debian/Ubuntu: sudo apt install pipx;  Fedora: sudo dnf install pipx
+brew install pipx               # macOS
+py -m pip install --user pipx   # Windows (then use "py -m pipx" for "pipx" below)
+
+pipx ensurepath                 # once: puts pipx's commands on your PATH. Then open a new terminal
+pipx install "git+https://github.com/bugbountymillionaire/book-searchie.git"
+```
+
+If `book-searchie` is "command not found" after installing, run `pipx ensurepath` and **open a new terminal**: one
+that was already open doesn't see the change. For OCR of scanned books, see
+[OCR for scanned books](#ocr-for-scanned-books).
+
+**Updating:** run `pipx reinstall book-searchie`. Don't use `pipx upgrade`: it compares version numbers, which don't
+change between updates on GitHub, so it says there's nothing to do. Reinstalling keeps OCRmyPDF if you added it, and
+your config, index and KB aren't touched (they're in your own folder, below).
+
+On Windows, the double-click launcher below needs a copy of the repo instead: see [Development](#development).
+
+### First run
+
+Make a folder for Book-Searchie's own files (its config, search index and KB), such as `~/Documents/book-searchie`,
+outside your library. Then, in that folder:
 
 ```bash
 book-searchie init            # creates book-searchie.toml and asks where your library is
@@ -370,13 +399,21 @@ PDFs that only restrict printing or copying are indexed normally.
 OCR is optional and needs extra software: the OCRmyPDF package and the Tesseract OCR program. (Ghostscript isn't needed, because Book-Searchie asks for plain PDF output rather than PDF/A.)
 
 ```bash
-pip install "book-searchie[ocr]"                 # or: pip install -e ".[ocr]" from a checkout
+pipx inject book-searchie ocrmypdf               # installed with pipx; or pip install -e ".[ocr]" in a copy of the repo
 winget install UB-Mannheim.TesseractOCR          # Windows
 brew install tesseract                           # macOS
-sudo apt install tesseract-ocr                   # Linux (Debian/Ubuntu)
+sudo apt install tesseract-ocr                   # Debian/Ubuntu
+sudo pacman -S tesseract tesseract-data-eng      # Arch
+sudo dnf install tesseract tesseract-langpack-eng   # Fedora
 ```
 
-For languages other than English, install Tesseract's language data too (on Windows, pick the languages in the Tesseract installer).
+OCRmyPDF has to be in Book-Searchie's own environment, which is what `pipx inject` does: a system package (`apt` or
+`pacman`'s `ocrmypdf`) isn't seen by it.
+
+Tesseract needs the language data for your books' languages, English (`eng`) to start with. On Arch, installing
+`tesseract` on its own brings in just one language pack, and not necessarily English, so name `tesseract-data-eng`
+as above. Check with `tesseract --list-langs`. For other languages, install their data too (`tesseract-data-fra`,
+say, or on Windows pick them in the Tesseract installer), and use `--language`.
 
 Then:
 
@@ -469,13 +506,16 @@ Keep this repo **outside your book library**, not in a subfolder of a library ro
 git clone https://github.com/bugbountymillionaire/book-searchie.git
 cd book-searchie
 python -m venv .venv
+source .venv/bin/activate       # Linux / macOS
 .venv\Scripts\activate          # Windows
-# source .venv/bin/activate     # macOS / Linux
 pip install -e ".[dev]"         # add ,ocr  (".[dev,ocr]") to work on OCR
 pytest                          # run the tests
 ```
 
 The tests generate their own small PDFs and EPUBs, so they don't need a real library.
+
+A venv needs a drive that can hold symbolic links. On a FAT or exFAT data drive, make it in your home folder
+instead (`python -m venv ~/.venvs/book-searchie`) and activate that.
 
 To try Book-Searchie without your own books, or to update the screenshots above, there's a demo library of public-domain books from Project Gutenberg:
 
@@ -485,6 +525,7 @@ cd E:/BookSearchieDemo && book-searchie serve        # http://localhost:8005
 
 pip install -e ".[screenshots]"                      # Playwright
 python tools/screenshots.py E:/BookSearchieDemo --browser msedge   # or chrome; writes docs/screenshots/
+python tools/screenshots.py /srv/BookSearchieDemo --browser-path /usr/bin/chromium kb   # another browser; only kb.png
 ```
 
 Build the demo outside your user folder: the "Can't search" screenshot shows the demo's path.

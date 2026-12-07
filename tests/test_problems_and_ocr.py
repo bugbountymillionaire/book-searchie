@@ -131,7 +131,8 @@ def test_ocr_command_without_ocrmypdf(config, db, library, tmp_path, monkeypatch
     cfg.write_text(f'[library]\nroots = ["{library.as_posix()}"]\n[index]\npath = "index.db"\n', encoding="utf-8")
     assert main(["--config", str(cfg), "ocr"]) == 2
     err = capsys.readouterr().err
-    assert "winget install UB-Mannheim.TesseractOCR" in err and "Ghostscript" not in err
+    assert "winget install UB-Mannheim.TesseractOCR" in err and "pipx inject book-searchie ocrmypdf" in err
+    assert "Ghostscript" not in err
 
 
 def test_report_explains_fixes(config, db, library, tmp_path, capsys):
