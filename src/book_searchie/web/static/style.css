@@ -161,7 +161,12 @@ button.small { padding: 3px 9px; font-size: 0.85rem; }
 a.btn:hover { text-decoration: none; border-color: var(--accent); }
 .btn.disabled { opacity: 0.4; cursor: default; }
 .btn.subtle { color: var(--dim); }
-.position { font-size: 0.9rem; padding: 0 4px; }
+.position { font-size: 0.9rem; padding: 0 4px; font-variant-numeric: tabular-nums; }
+/* The match buttons must stay put while you click through, so the bar is anchored on the
+   right (even when it wraps under the title) and the "Match 3 of 14" label, which changes
+   width, sits to the left of the buttons rather than between them. */
+.match-nav { margin-left: auto; justify-content: flex-end; }
+.match-nav .position { order: -1; text-align: right; }
 .page-frame { overflow: auto; padding: 16px; text-align: center; }
 /* Zoom sets the wrapper's width; the image and the match boxes over it scale with it. */
 .page-wrap { position: relative; display: inline-block; vertical-align: top; width: 100%; max-width: 100%; }
@@ -433,7 +438,7 @@ a.note-tag:hover { text-decoration: none; outline: 1px solid var(--accent); }
   .viewer-tools .group:first-child { flex: 1 1 auto; }
   .viewer-tools .group + .group { flex: none; gap: 3px; }
   .match-nav .position, .viewer-tools .position {
-    flex: 1 1 auto; min-width: 0; text-align: center; font-size: 0.82rem;
+    order: 0; flex: 1 1 auto; min-width: 0; text-align: center; font-size: 0.82rem;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .btn { padding: 4px 9px; }
